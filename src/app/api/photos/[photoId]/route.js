@@ -1,0 +1,1 @@
+// GET / DELETE single photo

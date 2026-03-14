@@ -1,0 +1,1 @@
+// Full-screen photo lightbox

@@ -1,0 +1,1 @@
+// Single event gallery page

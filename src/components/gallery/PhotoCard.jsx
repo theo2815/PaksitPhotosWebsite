@@ -1,0 +1,1 @@
+// Single photo card component

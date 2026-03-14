@@ -1,0 +1,312 @@
+# PaksitPhotos — Project Plan
+
+> Internal admin tool for marathon event photo management with AI-powered face search.
+
+---
+
+## 1. Project Overview
+
+**PaksitPhotos** is a private web application for a marathon photography business. The client uploads event photos in bulk, then uses AI face search to quickly find all photos of a specific person — eliminating the need to manually hunt through thousands of files locally.
+
+### How It Works
+
+1. **Client logs in** to the dashboard
+2. **Creates an event** (e.g., "Manila Marathon 2026")
+3. **Uploads 10,000–20,000 photos** from the event → stored in AWS S3
+4. **AI processes each photo** → AWS Rekognition detects and indexes all faces
+5. **Client uploads a reference photo** of a specific person (e.g., from a client request)
+6. **App returns all matching photos** of that person across the event
+7. **Client downloads the matches** and edits them locally
+
+### Users
+
+- **1–2 users only** (client + developer) — password-protected login
+- **No public-facing pages** — this is an internal admin tool
+- **No participant accounts** — runners/athletes never interact with this app
+
+---
+
+## 2. Goals & Objectives
+
+| Goal | Success Metric |
+|---|---|
+| Upload 20K photos per event | Upload completes within 30 minutes |
+| Find a specific person across 20K photos | Results returned in < 3 seconds |
+| Simple enough for non-technical client | Client can operate without developer help |
+| Low operational cost | < $100/month baseline + ~$25/event for AI |
+
+---
+
+## 3. Core Features
+
+| Feature | Priority |
+|---|---|
+| Login (password-protected) | 🔴 Must have |
+| Create / manage events | 🔴 Must have |
+| Bulk photo upload to S3 | 🔴 Must have |
+| AI face indexing (Rekognition) | 🔴 Must have |
+| Face search (upload reference photo → find matches) | 🔴 Must have |
+| Download matching photos | 🔴 Must have |
+| Upload processing status | 🟡 Should have |
+| Event photo count / stats | 🟡 Should have |
+| Batch download (ZIP) | 🟢 Nice to have |
+
+---
+
+## 4. Technical Architecture
+
+```
+┌──────────────────────────────────────┐
+│         Next.js App (Vercel)         │
+│     (Dashboard + API Routes)         │
+│                                      │
+│  ┌──────────┐    ┌───────────────┐   │
+│  │ Dashboard │    │  API Routes   │   │
+│  │  Pages    │    │ (Backend)     │   │
+│  └─────┬────┘    └───────┬───────┘   │
+│        │                 │           │
+│  ┌─────┴─────────────────┴────────┐  │
+│  │        Services Layer          │  │
+│  └──────┬──────────┬──────────┬───┘  │
+└─────────┼──────────┼──────────┼──────┘
+          │          │          │
+    ┌─────┴───┐ ┌───┴────┐ ┌──┴────────┐
+    │Supabase │ │ AWS S3 │ │   AWS     │
+    │(DB+Auth)│ │(Photos)│ │Rekognition│
+    └─────────┘ └────────┘ └───────────┘
+```
+
+| Layer | Tech |
+|---|---|
+| Frontend + Backend | Next.js 14 (App Router + API Routes) |
+| Database + Auth | Supabase |
+| Photo Storage | AWS S3 |
+| Face AI | AWS Rekognition |
+| Deployment | Vercel (or AWS Amplify) |
+
+---
+
+## 5. Development Phases
+
+---
+
+### Phase 0: Setup & Foundation (Week 1)
+
+> Configure all external services and verify connections.
+
+| Task | Details |
+|---|---|
+| Initialize Next.js | Install dependencies, verify dev server |
+| Create Supabase project | Set up database + auth |
+| Create database tables | Run schema SQL (see below) |
+| Create AWS resources | S3 bucket + Rekognition face collection |
+| Configure env variables | Fill `.env.local` with all keys |
+| Test connections | Verify Supabase, S3, and Rekognition work |
+
+#### Database Schema
+
+```sql
+CREATE TABLE events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  date DATE NOT NULL,
+  location TEXT,
+  photo_count INT DEFAULT 0,
+  status TEXT DEFAULT 'draft',
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE photos (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  event_id UUID REFERENCES events(id) ON DELETE CASCADE,
+  s3_key TEXT NOT NULL,
+  thumbnail_url TEXT,
+  processing_status TEXT DEFAULT 'pending',
+  face_count INT DEFAULT 0,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE face_mappings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  photo_id UUID REFERENCES photos(id) ON DELETE CASCADE,
+  face_id TEXT NOT NULL,
+  confidence FLOAT,
+  bbox JSONB
+);
+
+CREATE INDEX idx_face_id ON face_mappings(face_id);
+CREATE INDEX idx_photo_event ON photos(event_id);
+CREATE INDEX idx_photo_status ON photos(processing_status);
+```
+
+#### Deliverables
+- Dev server runs at localhost:3000
+- Supabase connected with tables created
+- S3 bucket created with CORS configured
+- Rekognition collection created
+- All `.env.local` keys set
+
+---
+
+### Phase 1: Auth + Event Management (Week 2)
+
+> Login and basic event CRUD — the client can create events.
+
+| Task | Details |
+|---|---|
+| Login page | Email + password via Supabase Auth |
+| Auth middleware | Protect all dashboard routes |
+| AuthProvider | Supabase session context |
+| Events page | List all events with date, name, photo count |
+| Create event form | Name, date, location |
+| Event detail page | Shows event info + photo gallery (empty for now) |
+
+#### Deliverables
+- Client can log in / log out
+- Client can create, view, and delete events
+- Unauthorized users see login page
+
+---
+
+### Phase 2: Upload Pipeline (Weeks 3–4)
+
+> Bulk photo upload with AI processing — the most complex feature.
+
+| Task | Details |
+|---|---|
+| Presigned URL API | `POST /api/upload/presign` — batch presigned URLs |
+| DropZone UI | Drag-and-drop, select files, show queue |
+| Direct S3 upload | Browser → S3 using presigned URLs (10 concurrent) |
+| Upload progress UI | Per-file progress bars, overall completion % |
+| Rekognition integration | `IndexFaces` on each uploaded photo |
+| Processing pipeline | Upload → call Rekognition → store face mappings |
+| Status tracking | Show processing status per photo (pending/done/failed) |
+
+#### Priorities
+1. Presigned URL generation + S3 upload working
+2. Rekognition IndexFaces integration
+3. Processing status visible in dashboard
+
+#### Risks
+
+| Risk | Mitigation |
+|---|---|
+| Rekognition 50 TPS limit | Request quota increase before first event |
+| Browser crash during large upload | Chunked upload with resume support |
+| S3 CORS blocking uploads | Configure CORS on bucket before testing |
+
+---
+
+### Phase 3: Face Search + Download (Weeks 5–6)
+
+> The core value feature — find a person across thousands of photos.
+
+| Task | Details |
+|---|---|
+| Face search API | `POST /api/search/face` — accepts photo, calls SearchFacesByImage |
+| Face search UI | Upload a reference photo, select event to search within |
+| Results display | Grid of matching photos with confidence scores |
+| Photo lightbox | Full-screen view of matched photos |
+| Single download | Click to download one photo |
+| Batch download | Select multiple → download as ZIP |
+| Search history | Recent searches with result counts |
+
+#### User Flow
+```
+Client uploads reference photo of a person
+        ↓
+Selects event to search within (or "all events")
+        ↓
+App calls Rekognition.SearchFacesByImage
+        ↓
+Returns matching FaceIds → looks up photo_ids
+        ↓
+Shows matching photos in a grid
+        ↓
+Client selects photos → downloads them
+```
+
+#### Deliverables
+- Client can search by face across any event
+- Matching photos displayed with confidence scores
+- Individual and batch download working
+
+---
+
+### Phase 4: Polish + Testing (Week 7)
+
+> Make it production-ready and test with real data.
+
+| Task | Details |
+|---|---|
+| UI polish | Clean design, loading states, error messages |
+| Responsive design | Works on client's laptop/tablet |
+| Upload load test | Test with 1,000 real photos, verify pipeline |
+| Face search test | Test with 20+ reference photos, check accuracy |
+| Error handling | Graceful failures for API errors, upload failures |
+| Security review | All routes protected, S3 URLs expire correctly |
+
+#### Acceptance Criteria
+
+| Metric | Target |
+|---|---|
+| 1K photos processed | Completes without errors |
+| Face search latency | < 3 seconds |
+| All routes auth-protected | ✅ |
+| No console errors in production | ✅ |
+
+---
+
+### Phase 5: Deployment (Week 8)
+
+> Ship to production.
+
+| Task | Details |
+|---|---|
+| Deploy to Vercel | Connect GitHub, set env vars |
+| Custom domain (optional) | Point client's domain |
+| Create client account | Set up login credentials |
+| Client training | Walk client through upload + search flow |
+| Monitoring | Basic error tracking |
+
+---
+
+### Phase 6: Post-Launch (Ongoing)
+
+| Task | Details |
+|---|---|
+| Monitor AWS costs | Verify costs match estimates |
+| Client feedback | Iterate based on real usage |
+| S3 lifecycle rules | Auto-transition old events to cheaper storage |
+
+#### Future Feature Candidates
+
+| Feature | When |
+|---|---|
+| Batch download as ZIP | If client requests it |
+| Event archiving | When storage costs grow |
+| Multi-user support | If client hires staff |
+
+---
+
+## 6. Timeline Summary
+
+| Phase | Duration | Key Deliverable |
+|---|---|---|
+| **Phase 0**: Setup | Week 1 | Services configured, dev server running |
+| **Phase 1**: Auth + Events | Week 2 | Login, create events |
+| **Phase 2**: Upload Pipeline | Weeks 3–4 | Bulk upload → S3 → Rekognition processing |
+| **Phase 3**: Face Search | Weeks 5–6 | Search by face, download matches |
+| **Phase 4**: Polish + Testing | Week 7 | UI polish, load testing |
+| **Phase 5**: Deployment | Week 8 | Live in production |
+
+**Total: ~8 weeks to production.**
+
+---
+
+## 7. Recommended Next Steps
+
+1. **Create Supabase project** → run the schema SQL
+2. **Create AWS account** → S3 bucket + Rekognition collection
+3. **Fill `.env.local`** with all service keys
+4. **Start Phase 1** — build the login page and event management
