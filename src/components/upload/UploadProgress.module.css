@@ -1,0 +1,46 @@
+.wrapper {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.label {
+  color: var(--color-text);
+  font-weight: var(--font-medium);
+}
+
+.percentage {
+  color: var(--color-text-secondary);
+}
+
+.progressTrack {
+  width: 100%;
+  height: 8px;
+  background-color: var(--color-surface-hover);
+  border-radius: var(--radius-full);
+  overflow: hidden;
+}
+
+.progressBar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--color-primary), var(--color-primary-hover));
+  border-radius: var(--radius-full);
+  transition: width var(--transition-base) ease-out;
+}
+
+.progressBar.error {
+  background: var(--color-danger);
+}
+
+.errorText {
+  font-size: var(--text-xs);
+  color: var(--color-danger);
+}

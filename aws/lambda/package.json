@@ -1,0 +1,14 @@
+{
+  "name": "paksitphotos-face-indexer",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Lambda worker: S3 photo -> Rekognition IndexFaces -> Supabase",
+  "dependencies": {
+    "@aws-sdk/client-rekognition": "^3.1009.0",
+    "@aws-sdk/client-s3": "^3.1009.0",
+    "@img/sharp-libvips-linux-x64": "1.0.4",
+    "@img/sharp-linux-x64": "0.33.5",
+    "@supabase/supabase-js": "^2.49.4",
+    "sharp": "^0.33.0"
+  }
+}

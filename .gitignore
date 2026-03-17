@@ -23,3 +23,10 @@ Thumbs.db
 
 # Vercel
 .vercel
+
+# SAM deploy params (contains secrets)
+aws/deploy-params.json
+aws/deploy-params.yaml
+
+# SAM build artifacts
+aws/.aws-sam/

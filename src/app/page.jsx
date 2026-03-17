@@ -1,2 +1,5 @@
-// Root page — redirects to dashboard (no public landing page)
-// This is an internal tool, not a public website
+import { redirect } from 'next/navigation';
+
+export default function Home() {
+  redirect('/events');
+}

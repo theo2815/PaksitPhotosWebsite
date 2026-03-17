@@ -78,7 +78,7 @@
 
 | Layer | Tech |
 |---|---|
-| Frontend + Backend | Next.js 14 (App Router + API Routes) |
+| Frontend + Backend | Next.js 16 (App Router + API Routes) |
 | Database + Auth | Supabase |
 | Photo Storage | AWS S3 |
 | Face AI | AWS Rekognition |
@@ -90,7 +90,7 @@
 
 ---
 
-### Phase 0: Setup & Foundation (Week 1)
+### Phase 0: Setup & Foundation (Week 1) ✅ COMPLETE
 
 > Configure all external services and verify connections.
 
@@ -148,7 +148,7 @@ CREATE INDEX idx_photo_status ON photos(processing_status);
 
 ---
 
-### Phase 1: Auth + Event Management (Week 2)
+### Phase 1: Auth + Event Management (Week 2) ✅ COMPLETE
 
 > Login and basic event CRUD — the client can create events.
 
@@ -168,24 +168,31 @@ CREATE INDEX idx_photo_status ON photos(processing_status);
 
 ---
 
-### Phase 2: Upload Pipeline (Weeks 3–4)
+### Phase 2: Upload Pipeline (Weeks 3–4) ✅ COMPLETE
 
 > Bulk photo upload with AI processing — the most complex feature.
 
-| Task | Details |
-|---|---|
-| Presigned URL API | `POST /api/upload/presign` — batch presigned URLs |
-| DropZone UI | Drag-and-drop, select files, show queue |
-| Direct S3 upload | Browser → S3 using presigned URLs (10 concurrent) |
-| Upload progress UI | Per-file progress bars, overall completion % |
-| Rekognition integration | `IndexFaces` on each uploaded photo |
-| Processing pipeline | Upload → call Rekognition → store face mappings |
-| Status tracking | Show processing status per photo (pending/done/failed) |
+| Task | Details | Status |
+|---|---|---|
+| Presigned URL API | `POST /api/upload/presign` — batch presigned URLs | ✅ Done |
+| Upload Complete API | `POST /api/upload/complete` — insert photos, call Rekognition, store face mappings | ✅ Done |
+| Photos API | `GET /api/photos` (with eventId filter), `GET/DELETE /api/photos/[photoId]` | ✅ Done |
+| DropZone UI | Drag-and-drop, select files, show queue | ✅ Done |
+| Direct S3 upload | Browser → S3 using presigned URLs (10 concurrent) | ✅ Done |
+| Upload progress UI | Per-file progress bars, overall completion % | ✅ Done |
+| Rekognition integration | `IndexFaces` on each uploaded photo | ✅ Done |
+| Processing pipeline | Upload → call Rekognition → store face mappings | ✅ Done |
+| Status tracking | Show processing status per photo (pending/done/failed) | ✅ Done |
+| Upload service | Client-side batch orchestration with concurrency control | ✅ Done |
+| Event detail photos | Real photos fetched via API with presigned GET URLs | ✅ Done |
 
-#### Priorities
-1. Presigned URL generation + S3 upload working
-2. Rekognition IndexFaces integration
-3. Processing status visible in dashboard
+#### Implementation Notes
+
+- **Presigned URLs**: `POST /api/upload/presign` generates S3 PUT URLs with 1-hour expiry. S3 key pattern: `events/{eventId}/{uuid}_{filename}`.
+- **Upload orchestration**: Client-side `uploadService.js` manages 10 concurrent uploads via XMLHttpRequest for progress tracking.
+- **Processing flow**: After all files reach S3, `POST /api/upload/complete` inserts photo records, calls Rekognition `IndexFaces`, stores face mappings, and updates the event photo count.
+- **Photo display**: Event detail page fetches photos via `GET /api/photos?eventId=xxx` with presigned GET URLs generated server-side.
+- **Photo deletion**: Removes S3 object, Rekognition face entries, and database records in a single transaction.
 
 #### Risks
 
@@ -291,14 +298,14 @@ Client selects photos → downloads them
 
 ## 6. Timeline Summary
 
-| Phase | Duration | Key Deliverable |
-|---|---|---|
-| **Phase 0**: Setup | Week 1 | Services configured, dev server running |
-| **Phase 1**: Auth + Events | Week 2 | Login, create events |
-| **Phase 2**: Upload Pipeline | Weeks 3–4 | Bulk upload → S3 → Rekognition processing |
-| **Phase 3**: Face Search | Weeks 5–6 | Search by face, download matches |
-| **Phase 4**: Polish + Testing | Week 7 | UI polish, load testing |
-| **Phase 5**: Deployment | Week 8 | Live in production |
+| Phase | Duration | Key Deliverable | Status |
+|---|---|---|---|
+| **Phase 0**: Setup | Week 1 | Services configured, dev server running | ✅ Complete |
+| **Phase 1**: Auth + Events | Week 2 | Login, create events | ✅ Complete |
+| **Phase 2**: Upload Pipeline | Weeks 3–4 | Bulk upload → S3 → Rekognition processing | ✅ Complete |
+| **Phase 3**: Face Search | Weeks 5–6 | Search by face, download matches | ⬜ Next |
+| **Phase 4**: Polish + Testing | Week 7 | UI polish, load testing | ⬜ Pending |
+| **Phase 5**: Deployment | Week 8 | Live in production | ⬜ Pending |
 
 **Total: ~8 weeks to production.**
 
@@ -306,7 +313,16 @@ Client selects photos → downloads them
 
 ## 7. Recommended Next Steps
 
-1. **Create Supabase project** → run the schema SQL
-2. **Create AWS account** → S3 bucket + Rekognition collection
-3. **Fill `.env.local`** with all service keys
-4. **Start Phase 1** — build the login page and event management
+1. **Configure S3 CORS** → ensure presigned upload URLs work from the browser
+2. **Request Rekognition quota increase** → default is 50 TPS, may need more for 20K photos
+3. **Test upload pipeline** → upload a small batch (10–50 photos) end-to-end
+4. **Start Phase 3** — build face search API (`SearchFacesByImage`) and search UI
+
+## 8. Tech Stack Updates
+
+| Change | From | To | Date |
+|---|---|---|---|
+| Next.js version | 14.x | 16.1.6 | March 2026 |
+| React version | 18.x | 19.2.4 | March 2026 |
+| Middleware convention | `middleware.js` | `proxy.js` (Next.js 16) | March 2026 |
+| Image optimization | — | `sharp` 0.34.5 installed | March 2026 |

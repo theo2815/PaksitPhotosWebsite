@@ -1,0 +1,27 @@
+.avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-full);
+  overflow: hidden;
+  flex-shrink: 0;
+  object-fit: cover;
+  background-color: var(--color-surface-hover);
+  color: var(--color-text-muted);
+  font-weight: var(--font-semibold);
+  font-size: var(--text-xs);
+}
+
+.sm { width: 28px; height: 28px; font-size: 10px; }
+.md { width: 36px; height: 36px; font-size: var(--text-xs); }
+.lg { width: 48px; height: 48px; font-size: var(--text-sm); }
+
+.initials {
+  background-color: var(--color-primary-muted);
+  color: var(--color-primary);
+}
+
+.fallbackIcon {
+  width: 60%;
+  height: 60%;
+}
