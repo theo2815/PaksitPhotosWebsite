@@ -54,10 +54,12 @@ export default function PhotoLightbox({
     if (displayGenRef.current.has(photo.id)) return;
     displayGenRef.current.add(photo.id);
 
+    const controller = new AbortController();
     fetch('/api/photos/display', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ photoId: photo.id }),
+      signal: controller.signal,
     })
       .then((r) => r.ok ? r.json() : null)
       .then((data) => {
@@ -68,7 +70,11 @@ export default function PhotoLightbox({
           setFullLoaded(false);
         }
       })
-      .catch(() => { /* fall back to original URL silently */ });
+      .catch((err) => {
+        if (err.name !== 'AbortError') { /* fall back to original URL silently */ }
+      });
+
+    return () => controller.abort();
   }, [isOpen, currentIndex, photos]);
 
   // Preload adjacent display-quality images so next/prev feels instant

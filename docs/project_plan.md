@@ -317,11 +317,11 @@ Client selects photos → downloads them
 
 ## 7. Recommended Next Steps
 
-1. **Start Phase 4** — UI polish, responsive design, loading states, error handling
-2. **Load test with real photos** → upload 1,000+ photos, verify Lambda pipeline end-to-end
-3. **Test face search accuracy** → test with 20+ reference photos across different events
-4. **Request Rekognition quota increase** → default is 5 TPS, may need more for 20K photos
-5. **Migrate AWS region** → see `docs/pre-deployment-checklist.md` before deploying to production
+1. **Request AWS quota increases in `us-west-1`** — Rekognition IndexFaces TPS + Lambda concurrent executions (see `docs/pre-deployment-checklist.md` Step 5)
+2. **Start Phase 4** — UI polish, responsive design, loading states, error handling
+3. **Load test with real photos** → upload 1,000+ photos, verify Lambda pipeline end-to-end
+4. **Test face search accuracy** → test with 20+ reference photos across different events
+5. **Deploy to Vercel** → see `docs/pre-deployment-checklist.md` Steps 6–8
 
 ## 8. Tech Stack Updates
 

@@ -14,11 +14,12 @@ Internal admin tool for marathon event photo management with AI-powered face sea
 
 | Layer | Technology |
 |---|---|
-| **Frontend + Backend** | Next.js 14 (App Router + API Routes) |
+| **Frontend + Backend** | Next.js 16 (App Router + API Routes) |
 | **Database + Auth** | Supabase |
 | **AI (Face Search)** | AWS Rekognition |
 | **Photo Storage** | AWS S3 |
-| **Deployment** | Vercel |
+| **Background Processing** | AWS Lambda (SAM) + SQS |
+| **Deployment** | Vercel (Next.js) + AWS SAM (Lambda) |
 
 ## Getting Started
 
@@ -64,4 +65,7 @@ src/
 ## Documentation
 
 - [Project Plan](./docs/project_plan.md) — phased development roadmap
+- [Pre-Deployment Checklist](./docs/pre-deployment-checklist.md) — migration status & deployment steps
 - [AWS Pricing Estimate](./docs/aws_pricing_estimate.md) — cost breakdown
+- [S3 Lifecycle Rules](./docs/s3_lifecycle_rules.md) — auto-cleanup & storage tiering
+- [AWS Infrastructure](./aws/README.md) — SAM stack setup & operations

@@ -26,34 +26,55 @@ npm install
 cd ..
 ```
 
-### 2. Build and deploy the SAM stack
+### 2. Set Supabase secrets as environment variables
 
 ```bash
-sam build
-sam deploy --guided
+export SUPABASE_URL=https://your-project.supabase.co
+export SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 ```
 
-During guided deployment you will be prompted for:
+> **Tip**: Add these to your shell profile or a `.env` file (already gitignored) so you don't have to set them every time.
 
-| Parameter | Description | Example |
-|---|---|---|
-| `S3BucketName` | Your existing S3 bucket | `paksitphotos-uploads` |
-| `SupabaseUrl` | Supabase project URL | `https://xxx.supabase.co` |
-| `SupabaseServiceRoleKey` | Service role key (not anon key) | `eyJhbG...` |
-| `RekognitionCollectionId` | Rekognition face collection ID | `paksitphotos-faces` |
-| `RekognitionTPS` | Reserved concurrency (10 if account has low Lambda quota) | `10` |
-| `LambdaTimeout` | Lambda timeout in seconds | `60` |
-| `SQSBatchSize` | Messages per Lambda invocation | `5` |
+### 3. Build and deploy (one command)
 
-SAM will save your answers to `samconfig.toml` for future deploys.
+```bash
+./aws/deploy.sh
+```
 
-### 3. Attach S3 event notification to your existing bucket
+This script:
+1. Validates that `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are set
+2. Runs `sam build`
+3. Runs `sam deploy` using `samconfig.toml` defaults + your secrets
+
+All non-secret parameters (stack name, region, S3 bucket, Rekognition collection, etc.) are stored in `aws/samconfig.toml` (gitignored). Edit that file to change defaults.
+
+**First-time deploy?** The script will show a changeset for review. Type `y` to confirm.
+
+<details>
+<summary>Manual deploy (without the script)</summary>
+
+```bash
+cd aws
+sam build
+sam deploy \
+  --parameter-overrides \
+    "SupabaseUrl=$SUPABASE_URL" \
+    "SupabaseServiceRoleKey=$SUPABASE_SERVICE_ROLE_KEY"
+```
+
+Or for a fully interactive first-time setup:
+```bash
+sam deploy --guided
+```
+</details>
+
+### 4. Attach S3 event notification to your existing bucket
 
 SAM cannot modify an S3 bucket it did not create. After the stack deploys, run the CLI command from the `S3NotificationCommand` output:
 
 ```bash
 aws s3api put-bucket-notification-configuration \
-  --bucket paksitphotos-uploads \
+  --bucket paksitphotos-uploads-prod \
   --notification-configuration '{
     "QueueConfigurations": [{
       "QueueArn": "<IndexQueueArn from stack outputs>",
@@ -70,13 +91,13 @@ aws s3api put-bucket-notification-configuration \
   }'
 ```
 
-### 4. Run the Supabase migration
+### 5. Run the Supabase migration
 
 Before using the pipeline, run migration `003_realtime_and_status.sql` on your Supabase project to enable Realtime on the `photos` table.
 
-### 5. Verify
+### 6. Verify
 
-Upload a test image to `s3://paksitphotos-uploads/events/<any-event-id>/test.jpg` and check:
+Upload a test image to `s3://paksitphotos-uploads-prod/events/<any-event-id>/test.jpg` and check:
 
 1. SQS queue receives a message (check in AWS Console > SQS)
 2. Lambda executes (check CloudWatch Logs > `/aws/lambda/PaksitPhotos-FaceIndexer`)
@@ -91,12 +112,11 @@ S3 (events/ prefix)
     |
     v  ObjectCreated event
 SQS Queue (PaksitPhotos-IndexQueue)
-    |  VisibilityTimeout: 360s
+    |  VisibilityTimeout: 720s
     |  MaxReceiveCount: 3 -> DLQ
     v
 Lambda (PaksitPhotos-FaceIndexer)
-    |  Reserved concurrency: 25
-    |  Batch size: 5
+    |  Batch size: 15 (with 5s batching window)
     |  Partial batch failure reporting
     |
     |- Rekognition.IndexFaces()
@@ -144,8 +164,7 @@ This updates the Lambda reserved concurrency.
 ### Update Lambda code
 
 ```bash
-cd aws
-sam build && sam deploy
+./aws/deploy.sh
 ```
 
 ---

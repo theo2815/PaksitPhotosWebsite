@@ -57,7 +57,7 @@ export default function GlobalError({ error, reset }) {
           margin: 0,
         }}
       >
-        {error?.message || 'An unexpected error occurred.'}
+        {process.env.NODE_ENV === 'development' ? (error?.message || 'An unexpected error occurred.') : 'An unexpected error occurred.'}
       </p>
       <button
         onClick={() => reset()}

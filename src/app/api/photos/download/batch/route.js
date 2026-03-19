@@ -36,7 +36,7 @@ export async function POST(request) {
 
     // Validate all keys are within the expected S3 prefix
     for (const key of keys) {
-      if (typeof key !== 'string' || !key.startsWith('events/')) {
+      if (typeof key !== 'string' || !key.startsWith('events/') || key.includes('..')) {
         return NextResponse.json(
           { error: { message: 'Invalid key in batch' } },
           { status: 400 }

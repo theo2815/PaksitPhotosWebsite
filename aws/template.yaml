@@ -11,7 +11,7 @@ Parameters:
   S3BucketName:
     Type: String
     Description: Name of the existing S3 bucket that stores photos
-    Default: paksitphotos-uploads
+    Default: paksitphotos-uploads-prod
 
   SupabaseUrl:
     Type: String
@@ -68,12 +68,32 @@ Resources:
     Properties:
       QueueName: PaksitPhotos-IndexDLQ
       MessageRetentionPeriod: 1209600  # 14 days
+      SqsManagedSseEnabled: true
+
+  # ---- DLQ Alarm — alert when failed messages accumulate ----
+  DLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: PaksitPhotos-DLQ-NotEmpty
+      AlarmDescription: Messages in DLQ indicate failed photo processing
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt IndexDLQ.QueueName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
 
   # ---- Main Processing Queue ----
   IndexQueue:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: PaksitPhotos-IndexQueue
+      SqsManagedSseEnabled: true
       VisibilityTimeout: 720  # 6x Lambda timeout (120s × 6 = 720s)
       ReceiveMessageWaitTimeSeconds: 20  # long polling
       RedrivePolicy:
@@ -129,7 +149,7 @@ Resources:
                 Effect: Allow
                 Action:
                   - rekognition:IndexFaces
-                Resource: '*'
+                Resource: !Sub 'arn:aws:rekognition:${AWS::Region}:${AWS::AccountId}:collection/${RekognitionCollectionId}'
               - Sid: S3ReadAccess
                 Effect: Allow
                 Action:
@@ -149,6 +169,19 @@ Resources:
                   - sqs:DeleteMessage
                   - sqs:GetQueueAttributes
                 Resource: !GetAtt IndexQueue.Arn
+
+  # ---- CloudWatch Log Groups with retention ----
+  FaceIndexerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/PaksitPhotos-FaceIndexer
+      RetentionInDays: 30
+
+  CleanupLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/PaksitPhotos-EventCleanup
+      RetentionInDays: 30
 
   # ---- Lambda Function ----
   FaceIndexerFunction:
@@ -209,12 +242,18 @@ Resources:
                 Effect: Allow
                 Action:
                   - s3:DeleteObject
-                Resource: !Sub 'arn:aws:s3:::${S3BucketName}/*'
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/events/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/thumbnails/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/display/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/covers/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/covers-thumb/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/covers-display/*'
               - Sid: RekognitionCleanup
                 Effect: Allow
                 Action:
                   - rekognition:DeleteFaces
-                Resource: '*'
+                Resource: !Sub 'arn:aws:rekognition:${AWS::Region}:${AWS::AccountId}:collection/${RekognitionCollectionId}'
 
   # ---- Scheduled Cleanup Lambda ----
   CleanupFunction:

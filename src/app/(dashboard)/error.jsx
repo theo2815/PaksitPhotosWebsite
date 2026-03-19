@@ -57,7 +57,7 @@ export default function DashboardError({ error, reset }) {
           lineHeight: 'var(--leading-relaxed)',
         }}
       >
-        {error?.message || 'An error occurred while loading this section.'}
+        {process.env.NODE_ENV === 'development' ? (error?.message || 'An error occurred while loading this section.') : 'An error occurred while loading this section.'}
       </p>
       <Button variant="primary" size="md" onClick={() => reset()}>
         Try Again

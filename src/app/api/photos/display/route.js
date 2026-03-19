@@ -7,6 +7,8 @@ import sharp from 'sharp';
 
 const DISPLAY_MAX_WIDTH = 1920;
 const DISPLAY_QUALITY = 85;
+const MAX_ORIGINAL_SIZE = 30 * 1024 * 1024; // 30MB — reject oversized originals to prevent OOM
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // In-flight deduplication: if 50 users open the same photo simultaneously, only
 // one Sharp resize job runs. All others await the same Promise.
@@ -27,9 +29,9 @@ export async function POST(request) {
     }
 
     const { photoId } = await request.json();
-    if (!photoId) {
+    if (!photoId || !UUID_REGEX.test(photoId)) {
       return NextResponse.json(
-        { error: { message: 'photoId is required' } },
+        { error: { message: 'Valid photoId is required' } },
         { status: 400 }
       );
     }
@@ -81,11 +83,33 @@ export async function POST(request) {
 
     // Start generation and register in-flight promise so concurrent requests can share it
     const generatePromise = (async () => {
-      const { Body } = await s3.send(
+      // Re-check DB in case another Vercel instance generated the display image
+      // between our initial SELECT and now (cross-instance race window)
+      const { data: recheck } = await supabase
+        .from('photos')
+        .select('display_url')
+        .eq('id', photo.id)
+        .single();
+      if (recheck?.display_url) return recheck.display_url;
+
+      const { Body, ContentLength } = await s3.send(
         new GetObjectCommand({ Bucket: S3_BUCKET, Key: photo.s3_key })
       );
+
+      // Guard against OOM: reject oversized originals on Vercel's limited memory
+      if (ContentLength && ContentLength > MAX_ORIGINAL_SIZE) {
+        throw new Error(`Original image too large (${Math.round(ContentLength / 1024 / 1024)}MB). Re-queue via Lambda instead.`);
+      }
+
       const chunks = [];
-      for await (const chunk of Body) chunks.push(chunk);
+      let totalSize = 0;
+      for await (const chunk of Body) {
+        totalSize += chunk.length;
+        if (totalSize > MAX_ORIGINAL_SIZE) {
+          throw new Error('Original image exceeded size limit during download');
+        }
+        chunks.push(chunk);
+      }
       const buffer = Buffer.concat(chunks);
 
       const displayBuffer = await sharp(buffer)

@@ -1,6 +1,20 @@
+/**
+ * Parse a date string safely. Date-only strings like "2026-03-19" are parsed
+ * as UTC midnight, which shifts to the previous day in US timezones.
+ * Appending T12:00:00 avoids this off-by-one issue.
+ */
+function parseDate(dateString) {
+  if (!dateString) return null;
+  // Date-only format: YYYY-MM-DD (no time component)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
+    return new Date(dateString + 'T12:00:00');
+  }
+  return new Date(dateString);
+}
+
 export function formatDate(dateString) {
-  if (!dateString) return '';
-  const date = new Date(dateString);
+  const date = parseDate(dateString);
+  if (!date) return '';
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
@@ -9,8 +23,8 @@ export function formatDate(dateString) {
 }
 
 export function formatDateShort(dateString) {
-  if (!dateString) return '';
-  const date = new Date(dateString);
+  const date = parseDate(dateString);
+  if (!date) return '';
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',

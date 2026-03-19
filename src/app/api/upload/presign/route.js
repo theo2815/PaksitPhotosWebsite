@@ -100,9 +100,10 @@ export async function POST(request) {
           Bucket: S3_BUCKET,
           Key: s3Key,
           ContentType: type,
+          ContentLength: file.size, // enforce declared file size server-side
         });
 
-        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 10800 }); // 3 hours for large batches
+        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 1800 }); // 30 minutes
 
         urls.push({
           filename: name,

@@ -199,7 +199,9 @@ async function processPhoto(s3Key) {
         .upsert(mappings, { onConflict: 'photo_id,face_id', ignoreDuplicates: true });
 
       if (mappingError) {
-        console.error(`face_mappings upsert failed for photo ${photo.id}:`, mappingError.message);
+        // Throw so SQS retries — photo stays in 'processing' and retry is safe
+        // (thumbnails already in S3, Rekognition indexing is idempotent, upsert is idempotent)
+        throw new Error(`face_mappings upsert failed for photo ${photo.id}: ${mappingError.message}`);
       }
     }
 
@@ -261,7 +263,9 @@ function extractS3Key(record) {
 // Max photos processed simultaneously within a single Lambda invocation.
 // Limits peak memory (each photo loads full image + Sharp buffers) and
 // prevents exceeding Rekognition TPS quota from a single Lambda.
-const PROCESS_CONCURRENCY = 5;
+// Reduced from 5 to 3 to prevent OOM with large DSLR images (20-50MB each).
+// At 1536MB Lambda memory: 3 concurrent × ~200MB Sharp working memory = safe headroom.
+const PROCESS_CONCURRENCY = 3;
 
 export async function handler(event) {
   const batchItemFailures = [];

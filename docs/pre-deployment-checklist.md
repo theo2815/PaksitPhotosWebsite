@@ -70,22 +70,11 @@ These steps have already been completed. Kept here for reference.
 
 ### Step 4: Environment Variables (DONE)
 
-`.env.local` updated with all US West values. Current contents:
+`.env.local` updated with all US West values. See `.env.example` for the template — fill in your actual keys from:
+- **Supabase Dashboard** → Project Settings → API (URL, anon key, service role key)
+- **AWS Console** → IAM → your user's access keys
 
-```env
-# Supabase US base Keys
-NEXT_PUBLIC_SUPABASE_URL=https://miavlahvsbilyfxsqdsr.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_wfsG1dkqb290Ww7yWWSZqA_NZcUlUg7
-SUPABASE_SERVICE_ROLE_KEY=sb_secret_23Auw-cBZy2zsV2bqcE1lQ_t-VD0_-H
-
-# AWS (US West - N. California)
-AWS_REGION=us-west-1
-AWS_ACCESS_KEY_ID=AKIATQ4JXSFSOHSF55F5
-AWS_SECRET_ACCESS_KEY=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
-AWS_S3_BUCKET_NAME=paksitphotos-uploads-prod
-AWS_REKOGNITION_COLLECTION_ID=paksitphotos-faces
-AWS_SQS_QUEUE_URL=https://sqs.us-west-1.amazonaws.com/242417635684/PaksitPhotos-IndexQueue
-```
+> **IMPORTANT:** Never commit actual secrets to version control. Keep them in `.env.local` only (which is `.gitignore`d).
 
 ---
 
@@ -302,16 +291,16 @@ aws s3 ls s3://paksitphotos-uploads-prod/display/ --region us-west-1 --recursive
 #### 8a. Set Vercel environment variables
 
 1. Go to **Vercel Dashboard** → your project → **Settings** → **Environment Variables**
-2. Set **AWS** variables:
+2. Set **AWS** variables (copy values from your `.env.local`):
    - `AWS_REGION` → `us-west-1`
-   - `AWS_ACCESS_KEY_ID` → `AKIATQ4JXSFSOHSF55F5`
+   - `AWS_ACCESS_KEY_ID` → (your access key)
    - `AWS_SECRET_ACCESS_KEY` → (your secret key)
    - `AWS_S3_BUCKET_NAME` → `paksitphotos-uploads-prod`
    - `AWS_REKOGNITION_COLLECTION_ID` → `paksitphotos-faces`
-   - `AWS_SQS_QUEUE_URL` → `https://sqs.us-west-1.amazonaws.com/242417635684/PaksitPhotos-IndexQueue`
-3. Set **Supabase** variables:
-   - `NEXT_PUBLIC_SUPABASE_URL` → `https://miavlahvsbilyfxsqdsr.supabase.co`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` → `sb_publishable_wfsG1dkqb290Ww7yWWSZqA_NZcUlUg7`
+   - `AWS_SQS_QUEUE_URL` → (your SQS queue URL from SAM stack outputs)
+3. Set **Supabase** variables (copy values from your `.env.local`):
+   - `NEXT_PUBLIC_SUPABASE_URL` → (your Supabase project URL)
+   - `NEXT_PUBLIC_SUPABASE_ANON_KEY` → (your anon key)
    - `SUPABASE_SERVICE_ROLE_KEY` → (your service role key)
 
 #### 8b. Change Vercel function region

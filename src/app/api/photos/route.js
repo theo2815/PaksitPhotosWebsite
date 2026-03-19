@@ -4,11 +4,19 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // 30-minute presigned URL cache: avoids regenerating identical URLs on every page request.
 // windowSlot = Math.floor(Date.now() / 1_800_000) changes every 30 min.
 const urlCache = new Map();
+let lastWindowSlot = 0;
 
 async function getCachedUrl(s3, key, windowSlot) {
+  // Purge stale entries when the window slot changes
+  if (windowSlot !== lastWindowSlot) {
+    urlCache.clear();
+    lastWindowSlot = windowSlot;
+  }
   const cacheKey = `${key}:${windowSlot}`;
   if (urlCache.has(cacheKey)) return urlCache.get(cacheKey);
   const url = await getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }), { expiresIn: 3600 });
@@ -37,9 +45,9 @@ export async function GET(request) {
     // page kept for backward compat when cursor is absent
     const page = Math.max(1, parseInt(searchParams.get('page'), 10) || 1);
 
-    if (!eventId) {
+    if (!eventId || !UUID_REGEX.test(eventId)) {
       return NextResponse.json(
-        { error: { message: 'eventId query parameter is required' } },
+        { error: { message: 'Valid eventId query parameter is required' } },
         { status: 400 }
       );
     }
@@ -62,6 +70,14 @@ export async function GET(request) {
         const { created_at, id } = JSON.parse(
           Buffer.from(cursorParam, 'base64url').toString('utf8')
         );
+        // Validate cursor fields to prevent PostgREST filter injection
+        const ISO_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})?$/;
+        if (!ISO_REGEX.test(created_at) || !UUID_REGEX.test(id)) {
+          return NextResponse.json(
+            { error: { message: 'Invalid cursor' } },
+            { status: 400 }
+          );
+        }
         query = query.or(
           `created_at.gt.${created_at},and(created_at.eq.${created_at},id.gt.${id})`
         );

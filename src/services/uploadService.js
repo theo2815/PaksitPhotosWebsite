@@ -2,7 +2,9 @@ import { API_ROUTES } from '@/constants/apiRoutes';
 
 const PRESIGN_BATCH_SIZE = 500;
 const REGISTER_BATCH_SIZE = 500;
-const HASH_CONCURRENCY = 8;
+// Reduced from 8 to 3 — each hash reads the full file into an ArrayBuffer.
+// With 50MB files, 8 concurrent = 400MB browser memory for hashing alone.
+const HASH_CONCURRENCY = 3;
 const MAX_UPLOAD_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 1000;
 

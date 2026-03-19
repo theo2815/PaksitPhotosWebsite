@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { Button } from '@/components/ui';
 import styles from './FaceSearchUpload.module.css';
 
@@ -16,6 +16,15 @@ export default function FaceSearchUpload({ onSearch, searching = false, status, 
   const fileInputRef = useRef(null);
 
   const busy = searching || disabled;
+
+  // Revoke all Object URLs on unmount to prevent memory leaks
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  useEffect(() => {
+    return () => {
+      filesRef.current.forEach((f) => URL.revokeObjectURL(f.preview));
+    };
+  }, []);
 
   const addFiles = useCallback((incoming) => {
     const list = Array.from(incoming);

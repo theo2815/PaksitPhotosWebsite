@@ -23,8 +23,8 @@ export async function GET(request) {
       );
     }
 
-    // Validate the key is within the expected S3 prefix
-    if (!key.startsWith('events/')) {
+    // Validate the key is within the expected S3 prefix and has no path traversal
+    if (!key.startsWith('events/') || key.includes('..')) {
       return NextResponse.json(
         { error: { message: 'Invalid key' } },
         { status: 400 }

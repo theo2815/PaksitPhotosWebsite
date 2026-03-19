@@ -150,13 +150,23 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
     }
 
-    // 1. Collect all face IDs for Rekognition cleanup
-    const { data: faceMappings } = await supabase
-      .from('face_mappings')
-      .select('face_id, photos!inner(event_id)')
-      .eq('photos.event_id', eventId);
-
-    const faceIds = faceMappings?.map((m) => m.face_id).filter(Boolean) || [];
+    // 1. Collect all face IDs for Rekognition cleanup (paginated to avoid PostgREST row limit)
+    const faceIds = [];
+    const PAGE_SIZE = 1000;
+    let offset = 0;
+    while (true) {
+      const { data: batch } = await supabase
+        .from('face_mappings')
+        .select('face_id, photos!inner(event_id)')
+        .eq('photos.event_id', eventId)
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (!batch || batch.length === 0) break;
+      for (const m of batch) {
+        if (m.face_id) faceIds.push(m.face_id);
+      }
+      if (batch.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
+    }
 
     // 2. Delete faces from Rekognition (max 4096 per call)
     if (faceIds.length > 0) {
@@ -172,7 +182,7 @@ export async function DELETE(request, { params }) {
 
     // 3. Delete all S3 objects under events/, thumbnails/, and covers/ for this event
     const s3 = getS3Client();
-    const prefixes = [`events/${eventId}/`, `thumbnails/${eventId}/`, `covers/${eventId}/`];
+    const prefixes = [`events/${eventId}/`, `thumbnails/${eventId}/`, `display/${eventId}/`, `covers/${eventId}/`, `covers-thumb/${eventId}/`, `covers-display/${eventId}/`];
 
     for (const prefix of prefixes) {
       let continuationToken;

@@ -18,6 +18,17 @@ export async function POST(request) {
       );
     }
 
+    // Validate every s3Key matches the expected prefix and has no path traversal
+    const expectedPrefix = `events/${eventId}/`;
+    for (const file of files) {
+      if (!file.s3Key || !file.s3Key.startsWith(expectedPrefix) || file.s3Key.includes('..')) {
+        return NextResponse.json(
+          { error: { message: 'Invalid s3Key' } },
+          { status: 400 }
+        );
+      }
+    }
+
     const rows = files.map((file) => ({
       event_id: eventId,
       s3_key: file.s3Key,

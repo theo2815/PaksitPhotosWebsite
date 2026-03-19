@@ -87,13 +87,14 @@ export default function EventsPage() {
 
   const handleFormSubmit = async (formData) => {
     setIsSubmitting(true);
-    if (selectedEvent) {
-      await updateEvent(selectedEvent.id, formData);
-    } else {
-      await createEvent({ ...formData, status: 'active' });
-    }
+    const result = selectedEvent
+      ? await updateEvent(selectedEvent.id, formData)
+      : await createEvent({ ...formData, status: 'active' });
     setIsSubmitting(false);
-    setIsFormOpen(false);
+    if (result) {
+      setIsFormOpen(false);
+      setSelectedEvent(null);
+    }
   };
 
   const handleConfirmDelete = async () => {

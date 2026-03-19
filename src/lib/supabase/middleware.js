@@ -35,15 +35,22 @@ export async function updateSession(request) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // If no user and not on an auth page → redirect to login
   const isAuthPage =
     request.nextUrl.pathname.startsWith('/login') ||
     request.nextUrl.pathname.startsWith('/auth');
+  const isApiRoute = request.nextUrl.pathname.startsWith('/api');
+  const isAuthApiRoute = request.nextUrl.pathname.startsWith('/api/auth');
 
-  if (!user && !isAuthPage && !request.nextUrl.pathname.startsWith('/api')) {
-    const url = request.nextUrl.clone();
-    url.pathname = '/login';
-    return NextResponse.redirect(url);
+  if (!user && !isAuthPage) {
+    if (isApiRoute && !isAuthApiRoute) {
+      // Defense-in-depth: reject unauthenticated API requests at the middleware layer
+      return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
+    }
+    if (!isApiRoute) {
+      const url = request.nextUrl.clone();
+      url.pathname = '/login';
+      return NextResponse.redirect(url);
+    }
   }
 
   return supabaseResponse;

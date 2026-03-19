@@ -30,3 +30,10 @@ aws/deploy-params.yaml
 
 # SAM build artifacts
 aws/.aws-sam/
+
+# SAM config (may contain secrets from --guided deploy)
+samconfig.toml
+aws/samconfig.toml
+
+# S3 notification config (contains AWS account ID)
+aws/s3-notification.json

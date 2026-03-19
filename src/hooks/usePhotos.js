@@ -4,6 +4,9 @@ import { useState, useCallback, useRef } from 'react';
 import { photoService } from '@/services/photoService';
 
 const PAGE_SIZE = 50;
+// Keep at most this many photos in state to prevent browser memory bloat.
+// With 20K photos at ~1KB each, unlimited accumulation would use 20MB+ of heap.
+const MAX_PHOTOS_IN_STATE = 2000;
 
 export function usePhotos(eventId) {
   const [photos, setPhotos] = useState([]);
@@ -60,7 +63,12 @@ export function usePhotos(eventId) {
       setPhotos((prev) => {
         const existingIds = new Set(prev.map((p) => p.id));
         const newPhotos = data.filter((p) => !existingIds.has(p.id));
-        return [...prev, ...newPhotos];
+        const combined = [...prev, ...newPhotos];
+        // Evict oldest photos if we exceed the cap to prevent memory bloat
+        if (combined.length > MAX_PHOTOS_IN_STATE) {
+          return combined.slice(combined.length - MAX_PHOTOS_IN_STATE);
+        }
+        return combined;
       });
       setHasMore(pagination?.hasMore ?? false);
     } else {

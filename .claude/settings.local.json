@@ -3,7 +3,14 @@
     "allow": [
       "Bash(npm install:*)",
       "Bash(npx next:*)",
-      "Bash(npm run:*)"
+      "Bash(npm run:*)",
+      "Bash(ls \"C:/Users/Theo Cedric Chan/Documents/Start Up project/PaksitPhotosWebsite/middleware.\"*)",
+      "Bash(python3 -c \"import json,sys; d=json.load\\(sys.stdin\\); print\\(json.dumps\\({k:{''''severity'''':v[''''severity''''],''''via'''':[x if isinstance\\(x,str\\) else x.get\\(''''title'''',''''''''\\) for x in v[''''via'''']],''''fixAvailable'''':v.get\\(''''fixAvailable'''',False\\)} for k,v in d.get\\(''''vulnerabilities'''',{}\\).items\\(\\)}, indent=2\\)\\)\")",
+      "Bash(npm audit:*)",
+      "Bash(node -e \"const pkg = require\\(''./package.json''\\); console.log\\(''engines:'', JSON.stringify\\(pkg.engines\\)\\); console.log\\(''devDependencies:'', JSON.stringify\\(pkg.devDependencies\\)\\);\")",
+      "Bash(npm ls:*)",
+      "Read(//c/Users/**)",
+      "Bash(ls:*)"
     ]
   }
 }

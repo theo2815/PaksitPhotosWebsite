@@ -88,20 +88,33 @@ export async function handler() {
     expiredEvents.map(async (event) => {
       console.log(`Cleaning event "${event.name}" (${event.id}), created ${event.created_at}`);
 
-      // 1. Collect face IDs for this event
-      const { data: faceMappings } = await supabase
-        .from('face_mappings')
-        .select('face_id, photos!inner(event_id)')
-        .eq('photos.event_id', event.id);
+      // 1. Collect face IDs for this event (paginated to avoid PostgREST row limit truncation)
+      const faceIds = [];
+      const PAGE_SIZE = 1000;
+      let offset = 0;
+      while (true) {
+        const { data: batch } = await supabase
+          .from('face_mappings')
+          .select('face_id, photos!inner(event_id)')
+          .eq('photos.event_id', event.id)
+          .range(offset, offset + PAGE_SIZE - 1);
+        if (!batch || batch.length === 0) break;
+        for (const m of batch) {
+          if (m.face_id) faceIds.push(m.face_id);
+        }
+        if (batch.length < PAGE_SIZE) break;
+        offset += PAGE_SIZE;
+      }
 
-      const faceIds = faceMappings?.map((m) => m.face_id).filter(Boolean) || [];
-
-      // 2. Delete faces from Rekognition + S3 prefixes in parallel
-      const [facesDeleted, s3Deleted, thumbsDeleted, displayDeleted] = await Promise.all([
+      // 2. Delete faces from Rekognition + ALL S3 prefixes in parallel
+      const [facesDeleted, s3Deleted, thumbsDeleted, displayDeleted, coversDeleted, coversThumbDeleted, coversDisplayDeleted] = await Promise.all([
         faceIds.length > 0 ? deleteRekognitionFaces(faceIds) : Promise.resolve(0),
         deleteS3Prefix(`events/${event.id}/`),
         deleteS3Prefix(`thumbnails/${event.id}/`),
         deleteS3Prefix(`display/${event.id}/`),
+        deleteS3Prefix(`covers/${event.id}/`),
+        deleteS3Prefix(`covers-thumb/${event.id}/`),
+        deleteS3Prefix(`covers-display/${event.id}/`),
       ]);
 
       // 3. Delete event from DB (cascades to photos + face_mappings)
@@ -112,7 +125,7 @@ export async function handler() {
 
       if (deleteError) throw deleteError;
 
-      const totalS3 = s3Deleted + thumbsDeleted + displayDeleted;
+      const totalS3 = s3Deleted + thumbsDeleted + displayDeleted + coversDeleted + coversThumbDeleted + coversDisplayDeleted;
       console.log(`  Cleaned: ${totalS3} S3 objects, ${facesDeleted} faces`);
       return { eventId: event.id, name: event.name, s3Deleted: totalS3, facesDeleted };
     })

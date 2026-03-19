@@ -12,9 +12,12 @@ const DEFAULT_THRESHOLD = 80;
 const MAX_FACES_RETURNED = 100;
 const MAX_IMAGES = 5;
 
-// Server-side presigned URL cache: key = `${s3Key}:${windowSlot}` → signed URL string
+// Server-side presigned URL cache: key = `${userId}:${s3Key}:${windowSlot}` → signed URL string
 // windowSlot = Math.floor(Date.now() / 1_800_000) gives a 30-min stable bucket.
+// Keyed by userId to prevent cross-user cache hits (defense-in-depth over RLS).
 const urlCache = new Map();
+let lastWindowSlot = 0;
+const MAX_SEARCH_RESULTS = 200;
 
 export async function POST(request) {
   try {
@@ -135,12 +138,13 @@ export async function POST(request) {
       similarity,
     }));
 
-    // Look up photo_ids from face_mappings
+    // Look up photo_ids from face_mappings (with limit to prevent unbounded results)
     const faceIdList = matchedFaceIds.map((m) => m.faceId);
     let query = supabase
       .from('face_mappings')
       .select('face_id, photo_id, confidence, bbox, photos!inner(id, event_id, s3_key, thumbnail_url, display_url, processing_status, face_count, created_at)')
-      .in('face_id', faceIdList);
+      .in('face_id', faceIdList)
+      .limit(MAX_SEARCH_RESULTS * 3); // allow for multiple faces per photo, deduplicated below
 
     // Filter by event if specified
     if (eventId) {
@@ -174,9 +178,10 @@ export async function POST(request) {
       }
     }
 
-    // Sort by best similarity (highest first)
-    const matchedPhotos = Array.from(photoMap.values())
+    // Sort by best similarity (highest first) and cap results
+    const allMatchedPhotos = Array.from(photoMap.values())
       .sort((a, b) => b.bestSimilarity - a.bestSimilarity);
+    const matchedPhotos = allMatchedPhotos.slice(0, MAX_SEARCH_RESULTS);
 
     // Generate presigned URLs for matched photos.
     // Uses a 30-minute in-process cache to avoid regenerating URLs for the same keys
@@ -185,11 +190,15 @@ export async function POST(request) {
     const windowSlot = Math.floor(Date.now() / 1_800_000); // changes every 30 min
 
     const getCachedUrl = async (key) => {
-      const cacheKey = `${key}:${windowSlot}`;
+      // Purge stale entries when the window slot changes
+      if (windowSlot !== lastWindowSlot) {
+        urlCache.clear();
+        lastWindowSlot = windowSlot;
+      }
+      const cacheKey = `${user.id}:${key}:${windowSlot}`;
       if (urlCache.has(cacheKey)) return urlCache.get(cacheKey);
       const url = await getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }), { expiresIn: 3600 });
       urlCache.set(cacheKey, url);
-      // Evict stale entries if cache grows large (keep max 2000 entries)
       if (urlCache.size > 2000) {
         const firstKey = urlCache.keys().next().value;
         urlCache.delete(firstKey);

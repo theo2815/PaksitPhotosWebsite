@@ -1,6 +1,6 @@
 # PaksitPhotos — AWS Pricing Estimate
 
-> Last updated: March 14, 2026
+> Last updated: March 19, 2026 | Region: US West (N. California) `us-west-1`
 
 ---
 
@@ -57,6 +57,19 @@
 
 ### Storage Growth Per Event (assuming 10MB avg per photo)
 
+**With auto-cleanup enabled** (EventCleanup Lambda at 30 days + S3 lifecycle at 45 days), storage does NOT accumulate indefinitely. Only events from the last ~45 days occupy space.
+
+| Scenario | Max Storage | Monthly S3 Cost |
+|---|---|---|
+| 1 event/month (20K photos) | ~200 GB (1 event in flight) | ~$3.00 (₱168) |
+| 2 events/month (40K photos) | ~400 GB (2 events in flight) | ~$6.00 (₱336) |
+| 4 events/month (80K photos) | ~800 GB (4 events in flight) | ~$12.00 (₱672) |
+
+> Storage is capped because events are auto-deleted after 30 days. See [S3 Lifecycle Rules](./s3_lifecycle_rules.md) for details.
+
+<details>
+<summary>Without auto-cleanup (if disabled)</summary>
+
 | After Event # | Total Photos | Total Storage | Monthly S3 Cost |
 |---|---|---|---|
 | 1 event (20K) | 20,000 | 200 GB | $4.60 (₱258) |
@@ -65,7 +78,9 @@
 | 12 events (240K) | 240,000 | 2.4 TB | $55.20 (₱3,091) |
 | 52 events / 1 year | 1,040,000 | ~10 TB | $230 (₱12,880) |
 
-> ⚠️ Storage cost grows every month as old photos stay in S3.
+> Storage cost grows every month as old photos stay in S3.
+
+</details>
 
 ### Data Transfer
 
@@ -87,8 +102,8 @@
 |---|---|
 | Rekognition — face indexing | $20 |
 | Rekognition — 1K face searches | $1 |
-| S3 — storing 200 GB | $4.60 |
-| **Total** | **~$26** (₱1,456) |
+| S3 — storing ~200 GB (with Intelligent-Tiering) | ~$3.00 |
+| **Total** | **~$24** (₱1,344) |
 
 ### 4-Event Month (80K photos, face indexing)
 
@@ -96,8 +111,10 @@
 |---|---|
 | Rekognition — face indexing | $80 |
 | Rekognition — 5K face searches | $5 |
-| S3 — storing 800 GB (cumulative) | $18.40 |
-| **Total** | **~$103** (₱5,768) |
+| S3 — storing ~800 GB (with Intelligent-Tiering) | ~$12.00 |
+| **Total** | **~$97** (₱5,432) |
+
+> Costs assume 30-day auto-cleanup is enabled. Lambda and SQS costs are negligible (within free tier for this volume).
 
 ---
 
