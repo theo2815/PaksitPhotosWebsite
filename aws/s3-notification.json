@@ -1,0 +1,18 @@
+{
+  "QueueConfigurations": [
+    {
+      "QueueArn": "arn:aws:sqs:us-west-1:242417635684:PaksitPhotos-IndexQueue",
+      "Events": ["s3:ObjectCreated:*"],
+      "Filter": {
+        "Key": {
+          "FilterRules": [
+            {
+              "Name": "prefix",
+              "Value": "events/"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

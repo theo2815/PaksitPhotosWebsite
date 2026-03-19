@@ -110,7 +110,7 @@ Resources:
   FaceIndexerRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: PaksitPhotos-FaceIndexerRole
+      RoleName: !Sub 'PaksitPhotos-FaceIndexerRole-${AWS::Region}'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -161,7 +161,9 @@ Resources:
       Timeout: !Ref LambdaTimeout
       MemorySize: 1536
       #ReservedConcurrentExecutions: 50  # 50 Lambdas × 5 concurrent per batch. Matches 100 TPS Rekognition quota. - i will manually uncomment this when the aws quota is already approved
-      ReservedConcurrentExecutions: 15  # ~15 Lambdas × 15 batch ≈ 100+ TPS. Lower if Rekognition quota
+      #ReservedConcurrentExecutions: 15  # ~15 Lambdas × 15 batch ≈ 100+ TPS. Lower if Rekognition quota
+      # NOTE: ReservedConcurrentExecutions removed for us-west-1 deployment because account default is only 10.
+      # Re-add after Lambda quota increase is approved.
       Role: !GetAtt FaceIndexerRole.Arn
       Environment:
         Variables:
@@ -175,6 +177,7 @@ Resources:
           Properties:
             Queue: !GetAtt IndexQueue.Arn
             BatchSize: !Ref SQSBatchSize
+            MaximumBatchingWindowInSeconds: 5  # Required when BatchSize > 10
             FunctionResponseTypes:
               - ReportBatchItemFailures
 
@@ -182,7 +185,7 @@ Resources:
   CleanupRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: PaksitPhotos-CleanupRole
+      RoleName: !Sub 'PaksitPhotos-CleanupRole-${AWS::Region}'
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
