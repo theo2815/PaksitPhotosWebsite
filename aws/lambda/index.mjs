@@ -14,6 +14,8 @@ const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
 const BUCKET = process.env.S3_BUCKET_NAME;
 const THUMB_MAX_WIDTH = 400;
 const THUMB_QUALITY = 80;
+const DISPLAY_MAX_WIDTH = 1920;
+const DISPLAY_QUALITY = 85;
 
 async function indexFaces(s3Key) {
   const command = new IndexFacesCommand({
@@ -26,7 +28,7 @@ async function indexFaces(s3Key) {
     },
     ExternalImageId: s3Key.replace(/[^a-zA-Z0-9_.\-:]/g, '_'),
     DetectionAttributes: ['DEFAULT'],
-    MaxFaces: 50,
+    MaxFaces: 100,
     QualityFilter: 'AUTO',
   });
 
@@ -37,40 +39,56 @@ async function indexFaces(s3Key) {
 async function generateThumbnail(s3Key) {
   // Download original from S3
   const getCmd = new GetObjectCommand({ Bucket: BUCKET, Key: s3Key });
-  const { Body, ContentType } = await s3.send(getCmd);
+  const { Body } = await s3.send(getCmd);
   const chunks = [];
   for await (const chunk of Body) chunks.push(chunk);
   const buffer = Buffer.concat(chunks);
 
-  const image = sharp(buffer);
-  const metadata = await image.metadata();
+  // Create a single Sharp pipeline, clone it for each output to avoid
+  // loading the buffer twice into memory.
+  const pipeline = sharp(buffer);
+  const metadata = await pipeline.metadata();
 
-  // Extract EXIF date_taken (DateTimeOriginal or CreateDate)
+  // Extract EXIF date_taken
   let dateTaken = null;
   const exifDate = metadata.exif ? parseExifDate(metadata.exif) : null;
-  if (exifDate) {
-    dateTaken = exifDate;
-  }
+  if (exifDate) dateTaken = exifDate;
 
-  // Auto-rotate from EXIF orientation, then resize
-  const thumbBuffer = await image
-    .rotate()
-    .resize({ width: THUMB_MAX_WIDTH, withoutEnlargement: true })
-    .jpeg({ quality: THUMB_QUALITY })
-    .toBuffer();
+  // Auto-rotate from EXIF orientation, then generate both sizes in one pass
+  const rotated = pipeline.rotate();
+  const [thumbBuffer, displayBuffer] = await Promise.all([
+    rotated.clone()
+      .resize({ width: THUMB_MAX_WIDTH, withoutEnlargement: true })
+      .jpeg({ quality: THUMB_QUALITY })
+      .toBuffer(),
+    rotated.clone()
+      .resize({ width: DISPLAY_MAX_WIDTH, withoutEnlargement: true })
+      .jpeg({ quality: DISPLAY_QUALITY })
+      .toBuffer(),
+  ]);
 
-  // Upload thumbnail to S3 under thumbnails/ prefix
   const thumbKey = s3Key.replace(/^events\//, 'thumbnails/');
-  const putCmd = new PutObjectCommand({
-    Bucket: BUCKET,
-    Key: thumbKey,
-    Body: thumbBuffer,
-    ContentType: 'image/jpeg',
-    CacheControl: 'public, max-age=31536000, immutable',
-  });
-  await s3.send(putCmd);
+  const displayKey = s3Key.replace(/^events\//, 'display/');
 
-  return { thumbKey, dateTaken };
+  // Upload both derived images in parallel
+  await Promise.all([
+    s3.send(new PutObjectCommand({
+      Bucket: BUCKET,
+      Key: thumbKey,
+      Body: thumbBuffer,
+      ContentType: 'image/jpeg',
+      CacheControl: 'public, max-age=31536000, immutable',
+    })),
+    s3.send(new PutObjectCommand({
+      Bucket: BUCKET,
+      Key: displayKey,
+      Body: displayBuffer,
+      ContentType: 'image/jpeg',
+      CacheControl: 'public, max-age=31536000, immutable',
+    })),
+  ]);
+
+  return { thumbKey, displayKey, dateTaken };
 }
 
 /**
@@ -152,12 +170,22 @@ async function processPhoto(s3Key) {
     .eq('id', photo.id);
 
   try {
-    // Run face indexing and thumbnail generation in parallel
-    const [faceRecords, { thumbKey, dateTaken }] = await Promise.all([
-      indexFaces(s3Key),
-      generateThumbnail(s3Key),
-    ]);
+    // Step 1: Generate thumbnail + display images.
+    // If this fails, face indexing is not attempted — avoids orphaned Rekognition faces.
+    const { thumbKey, displayKey, dateTaken } = await generateThumbnail(s3Key);
 
+    // Step 1b: Immediately push thumbnail/display URLs to DB so the photo is
+    // visible in the gallery via the Supabase realtime subscription. Face
+    // indexing (Step 2) can take 1-3 more seconds — no reason to block visibility.
+    const earlyUpdate = { thumbnail_url: thumbKey, display_url: displayKey };
+    if (dateTaken) earlyUpdate.date_taken = dateTaken;
+    await supabase.from('photos').update(earlyUpdate).eq('id', photo.id);
+
+    // Step 2: Index faces in Rekognition (slower, but photo is already visible).
+    const faceRecords = await indexFaces(s3Key);
+
+    // Step 3: Insert face mappings. Uses upsert with onConflict so retries are safe
+    // (relies on the UNIQUE(photo_id, face_id) constraint added in migration 008).
     if (faceRecords.length > 0) {
       const mappings = faceRecords.map((record) => ({
         photo_id: photo.id,
@@ -168,25 +196,20 @@ async function processPhoto(s3Key) {
 
       const { error: mappingError } = await supabase
         .from('face_mappings')
-        .insert(mappings);
+        .upsert(mappings, { onConflict: 'photo_id,face_id', ignoreDuplicates: true });
 
       if (mappingError) {
-        console.error(`face_mappings insert failed for photo ${photo.id}:`, mappingError.message);
+        console.error(`face_mappings upsert failed for photo ${photo.id}:`, mappingError.message);
       }
     }
 
-    const updateData = {
-      processing_status: 'done',
-      face_count: faceRecords.length,
-      thumbnail_url: thumbKey,
-    };
-    if (dateTaken) {
-      updateData.date_taken = dateTaken;
-    }
-
+    // Step 4: Final update — mark processing complete with face count.
     await supabase
       .from('photos')
-      .update(updateData)
+      .update({
+        processing_status: 'done',
+        face_count: faceRecords.length,
+      })
       .eq('id', photo.id);
 
     console.log(`Indexed photo ${photo.id}: ${faceRecords.length} face(s), thumb=${thumbKey}, dateTaken=${dateTaken || 'none'}`);
@@ -235,26 +258,46 @@ function extractS3Key(record) {
   }
 }
 
+// Max photos processed simultaneously within a single Lambda invocation.
+// Limits peak memory (each photo loads full image + Sharp buffers) and
+// prevents exceeding Rekognition TPS quota from a single Lambda.
+const PROCESS_CONCURRENCY = 5;
+
 export async function handler(event) {
   const batchItemFailures = [];
+  const results = new Array(event.Records.length);
+  let cursor = 0;
 
-  // Process all records in parallel for throughput
-  const results = await Promise.allSettled(
-    event.Records.map(async (record) => {
-      const s3Key = extractS3Key(record);
-
-      if (!s3Key.startsWith('events/')) {
-        console.log(`Skipping non-event object: ${s3Key}`);
-        return;
+  async function worker() {
+    while (cursor < event.Records.length) {
+      const i = cursor++;
+      const record = event.Records[i];
+      try {
+        const s3Key = extractS3Key(record);
+        if (!s3Key.startsWith('events/')) {
+          console.log(`Skipping non-event object: ${s3Key}`);
+          results[i] = { status: 'fulfilled' };
+          continue;
+        }
+        await processPhoto(s3Key);
+        results[i] = { status: 'fulfilled' };
+      } catch (error) {
+        results[i] = { status: 'rejected', reason: error };
       }
+    }
+  }
 
-      await processPhoto(s3Key);
-    })
+  // Run workers with controlled concurrency instead of all 15 at once
+  await Promise.all(
+    Array.from(
+      { length: Math.min(PROCESS_CONCURRENCY, event.Records.length) },
+      () => worker()
+    )
   );
 
   // Collect failures for SQS retry
   results.forEach((result, index) => {
-    if (result.status === 'rejected') {
+    if (result?.status === 'rejected') {
       const record = event.Records[index];
       console.error(`Failed to process record ${record.messageId}:`, result.reason?.message);
       batchItemFailures.push({ itemIdentifier: record.messageId });

@@ -1,7 +1,7 @@
 .overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
+  z-index: 350;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -122,6 +122,38 @@
   user-select: none;
   -webkit-user-drag: none;
   transition: transform 0.2s ease-out;
+}
+
+/* Hidden preloader — loads full-res off-screen */
+.preloader {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Loading spinner overlay */
+.imageSpinner {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.spinnerRing {
+  width: 36px;
+  height: 36px;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: rgba(255, 255, 255, 0.7);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 /* Zoom controls (bottom center) */

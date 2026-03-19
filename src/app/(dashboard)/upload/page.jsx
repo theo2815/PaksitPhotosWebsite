@@ -38,6 +38,7 @@ export default function UploadPage() {
   const [uploadState, setUploadState] = useState(UPLOAD_STATES.IDLE);
   const [duplicateNames, setDuplicateNames] = useState([]);
   const [hashProgress, setHashProgress] = useState({ done: 0, total: 0 });
+  const [checkDuplicates, setCheckDuplicates] = useState(false);
 
   const abortControllerRef = useRef(null);
 
@@ -77,21 +78,24 @@ export default function UploadPage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    setUploadState(UPLOAD_STATES.HASHING);
+    // Skip the HASHING state entirely when duplicate checking is off — uploads start immediately
+    setUploadState(checkDuplicates ? UPLOAD_STATES.HASHING : UPLOAD_STATES.UPLOADING);
     setFileProgress({});
     setFileStatuses({});
     setDuplicateNames([]);
-    setHashProgress({ done: 0, total: files.length });
+    if (checkDuplicates) setHashProgress({ done: 0, total: files.length });
 
     try {
       const { uploaded, failed, duplicates } = await uploadBatch(selectedEventId, files, {
-        concurrency: 10,
+        concurrency: 20,
+        checkDuplicates,
         signal: controller.signal,
-        onHashProgress: (done, total) => {
-          setHashProgress({ done, total });
-          // Transition to uploading once hashing is done
-          if (done === total) setUploadState(UPLOAD_STATES.UPLOADING);
-        },
+        onHashProgress: checkDuplicates
+          ? (done, total) => {
+              setHashProgress({ done, total });
+              if (done === total) setUploadState(UPLOAD_STATES.UPLOADING);
+            }
+          : undefined,
         onDuplicatesFound: (names) => {
           setDuplicateNames(names);
           // Mark duplicates in file statuses
@@ -213,13 +217,26 @@ export default function UploadPage() {
       {selectedEventId && (
         <div className={styles.uploadArea}>
           {uploadState === UPLOAD_STATES.IDLE && (
-            <DropZone
-              onFiles={handleFiles}
-              accept="image/*"
-              multiple
-              maxSize={25 * 1024 * 1024}
-              disabled={!selectedEventId}
-            />
+            <>
+              <DropZone
+                onFiles={handleFiles}
+                accept="image/*"
+                multiple
+                maxSize={25 * 1024 * 1024}
+                disabled={!selectedEventId}
+              />
+              {files.length > 0 && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 14, color: 'var(--text-secondary, #6b7280)', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={checkDuplicates}
+                    onChange={(e) => setCheckDuplicates(e.target.checked)}
+                    style={{ width: 16, height: 16, cursor: 'pointer' }}
+                  />
+                  Check for duplicates before upload (slower — hashes every file)
+                </label>
+              )}
+            </>
           )}
 
           {uploadState === UPLOAD_STATES.HASHING && (

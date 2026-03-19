@@ -23,6 +23,7 @@ export async function POST(request) {
 
     const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'];
     const MAX_FILES_PER_REQUEST = 500;
+    const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50 MB
 
     if (files.length > MAX_FILES_PER_REQUEST) {
       return NextResponse.json(
@@ -35,6 +36,14 @@ export async function POST(request) {
     if (invalidFile) {
       return NextResponse.json(
         { error: { message: `Unsupported file type: ${invalidFile.type}. Allowed: JPEG, PNG, WebP, HEIC` } },
+        { status: 400 }
+      );
+    }
+
+    const oversizedFile = files.find((f) => typeof f.size === 'number' && f.size > MAX_FILE_SIZE);
+    if (oversizedFile) {
+      return NextResponse.json(
+        { error: { message: `File "${oversizedFile.name}" exceeds the 50 MB size limit` } },
         { status: 400 }
       );
     }
@@ -93,7 +102,7 @@ export async function POST(request) {
           ContentType: type,
         });
 
-        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 3600 });
+        const uploadUrl = await getSignedUrl(s3, command, { expiresIn: 10800 }); // 3 hours for large batches
 
         urls.push({
           filename: name,

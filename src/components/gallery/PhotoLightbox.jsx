@@ -2,10 +2,12 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import DownloadModal from '@/components/download/DownloadModal';
 import styles from './PhotoLightbox.module.css';
 
 const ZOOM_LEVELS = [1, 1.5, 2, 3];
 const PREFETCH_THRESHOLD = 5;
+const PRELOAD_RANGE = 2; // preload this many images ahead/behind
 
 export default function PhotoLightbox({
   photos,
@@ -17,21 +19,73 @@ export default function PhotoLightbox({
 }) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [zoomIndex, setZoomIndex] = useState(0);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
+  const [fullLoaded, setFullLoaded] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+  // pan stored in ref — updated via direct DOM transform to avoid 120 re-renders/sec on drag
+  const panRef = useRef({ x: 0, y: 0 });
+  const imgRef = useRef(null);
   const [mounted, setMounted] = useState(false);
+  const preloadedRef = useRef(new Set());
+  const displayGenRef = useRef(new Set()); // track photos we've already requested display gen for
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
 
   useEffect(() => setMounted(true), []);
 
   useEffect(() => {
-    if (isOpen) setCurrentIndex(initialIndex);
+    if (isOpen) {
+      setCurrentIndex(initialIndex);
+      setFullLoaded(false);
+    }
   }, [isOpen, initialIndex]);
 
   useEffect(() => {
     setZoomIndex(0);
-    setPan({ x: 0, y: 0 });
+    panRef.current = { x: 0, y: 0 };
+    if (imgRef.current) imgRef.current.style.transform = 'scale(1) translate(0px, 0px)';
+    setFullLoaded(false);
   }, [currentIndex]);
+
+  // Lazily generate display image for photos that don't have one yet
+  useEffect(() => {
+    if (!isOpen) return;
+    const photo = photos[currentIndex];
+    if (!photo || photo.displayUrl || !photo.id) return;
+    if (displayGenRef.current.has(photo.id)) return;
+    displayGenRef.current.add(photo.id);
+
+    fetch('/api/photos/display', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ photoId: photo.id }),
+    })
+      .then((r) => r.ok ? r.json() : null)
+      .then((data) => {
+        if (data?.displayUrl) {
+          // Mutate the photo object so the preloader picks up the new URL
+          photo.displayUrl = data.displayUrl;
+          // Trigger a re-render by resetting fullLoaded
+          setFullLoaded(false);
+        }
+      })
+      .catch(() => { /* fall back to original URL silently */ });
+  }, [isOpen, currentIndex, photos]);
+
+  // Preload adjacent display-quality images so next/prev feels instant
+  useEffect(() => {
+    if (!isOpen) return;
+    for (let offset = -PRELOAD_RANGE; offset <= PRELOAD_RANGE; offset++) {
+      const idx = currentIndex + offset;
+      if (idx < 0 || idx >= photos.length || idx === currentIndex) continue;
+      const p = photos[idx];
+      const preloadUrl = p?.displayUrl || p?.url;
+      if (preloadUrl && !preloadedRef.current.has(preloadUrl)) {
+        preloadedRef.current.add(preloadUrl);
+        const img = new Image();
+        img.src = preloadUrl;
+      }
+    }
+  }, [currentIndex, isOpen, photos]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -50,6 +104,19 @@ export default function PhotoLightbox({
   const scale = ZOOM_LEVELS[zoomIndex];
   const isZoomed = scale > 1;
 
+  // Apply CSS transform directly to the img DOM node — avoids React re-render on every drag tick.
+  // Declared before any hook that references it to avoid TDZ errors.
+  const applyTransform = useCallback((s, pan) => {
+    if (imgRef.current) {
+      imgRef.current.style.transform = `scale(${s}) translate(${pan.x / s}px, ${pan.y / s}px)`;
+    }
+  }, []);
+
+  // Sync transform whenever scale changes (zoom in/out buttons, keyboard shortcuts)
+  useEffect(() => {
+    applyTransform(scale, panRef.current);
+  }, [scale, applyTransform]);
+
   const goNext = useCallback(() => {
     setCurrentIndex((i) => Math.min(i + 1, photos.length - 1));
   }, [photos.length]);
@@ -65,38 +132,55 @@ export default function PhotoLightbox({
   const zoomOut = useCallback(() => {
     setZoomIndex((i) => {
       const next = Math.max(i - 1, 0);
-      if (next === 0) setPan({ x: 0, y: 0 });
+      if (next === 0) {
+        panRef.current = { x: 0, y: 0 };
+        applyTransform(ZOOM_LEVELS[0], { x: 0, y: 0 });
+      }
       return next;
     });
-  }, []);
+  }, [applyTransform]);
 
   const resetZoom = useCallback(() => {
     setZoomIndex(0);
-    setPan({ x: 0, y: 0 });
+    panRef.current = { x: 0, y: 0 };
+    applyTransform(1, { x: 0, y: 0 });
+  }, [applyTransform]);
+
+  const handleDownloadClick = useCallback(() => {
+    setShowDownloadModal(true);
   }, []);
 
-  const handleDownload = useCallback(async () => {
+  const handleDownloadConfirm = useCallback(async ({ label }) => {
     const photo = photos[currentIndex];
-    if (!photo?.url) return;
+    if (!photo?.s3_key) return;
+    setShowDownloadModal(false);
     try {
-      const response = await fetch(photo.url);
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = photo.s3_key?.split('/').pop() || `photo-${photo.id}.jpg`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
+      const body = { keys: [photo.s3_key] };
+      if (label) body.label = label;
+      const resp = await fetch('/api/photos/download/presign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) throw new Error('Presign failed');
+      const { urls } = await resp.json();
+      if (urls?.[0]?.url) {
+        const iframe = document.createElement('iframe');
+        iframe.style.display = 'none';
+        iframe.src = urls[0].url;
+        document.body.appendChild(iframe);
+        setTimeout(() => iframe.remove(), 15000);
+      }
     } catch {
-      window.open(photo.url, '_blank');
+      if (photo.url) window.open(photo.url, '_blank');
     }
   }, [photos, currentIndex]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
+      // Don't handle keys when the download modal is open
+      if (showDownloadModal) return;
       switch (e.key) {
         case 'ArrowRight': goNext(); break;
         case 'ArrowLeft': goPrev(); break;
@@ -109,7 +193,7 @@ export default function PhotoLightbox({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, goNext, goPrev, onClose, zoomIn, zoomOut, resetZoom]);
+  }, [isOpen, showDownloadModal, goNext, goPrev, onClose, zoomIn, zoomOut, resetZoom]);
 
   const handleWheel = useCallback((e) => {
     e.preventDefault();
@@ -121,23 +205,30 @@ export default function PhotoLightbox({
     if (!isZoomed) return;
     e.preventDefault();
     setIsDragging(true);
-    dragStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
-  }, [isZoomed, pan]);
+    dragStartRef.current = {
+      x: e.clientX, y: e.clientY,
+      panX: panRef.current.x, panY: panRef.current.y,
+    };
+  }, [isZoomed]);
 
   const handleMouseMove = useCallback((e) => {
     if (!isDragging) return;
     const dx = e.clientX - dragStartRef.current.x;
     const dy = e.clientY - dragStartRef.current.y;
-    setPan({ x: dragStartRef.current.panX + dx, y: dragStartRef.current.panY + dy });
-  }, [isDragging]);
+    const newPan = { x: dragStartRef.current.panX + dx, y: dragStartRef.current.panY + dy };
+    panRef.current = newPan;
+    // Write directly to DOM — no setState, no React re-render on every mousemove tick
+    applyTransform(scale, newPan);
+  }, [isDragging, scale, applyTransform]);
 
   const handleMouseUp = useCallback(() => {
     setIsDragging(false);
   }, []);
 
   const handleOverlayClick = useCallback((e) => {
+    if (showDownloadModal) return;
     if (e.target === e.currentTarget) onClose();
-  }, [onClose]);
+  }, [onClose, showDownloadModal]);
 
   if (!mounted || !isOpen || photos.length === 0) return null;
 
@@ -163,7 +254,7 @@ export default function PhotoLightbox({
         </span>
 
         <div className={styles.toolbarRight}>
-          <button type="button" className={styles.toolbarBtn} onClick={handleDownload} aria-label="Download">
+          <button type="button" className={styles.toolbarBtn} onClick={handleDownloadClick} aria-label="Download">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
             </svg>
@@ -196,7 +287,7 @@ export default function PhotoLightbox({
         </svg>
       </button>
 
-      {/* Image */}
+      {/* Image — always shows something immediately */}
       <div
         className={`${styles.imageContainer} ${isZoomed ? styles.zoomed : ''} ${isDragging ? styles.dragging : ''}`}
         onWheel={handleWheel}
@@ -205,15 +296,38 @@ export default function PhotoLightbox({
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
       >
+        {/* Main visible image: shows thumbnail instantly from grid cache,
+            then swaps to display-quality (1920px) once preloaded.
+            Falls back to full-res url if no displayUrl exists. */}
         <img
-          src={photo.url}
+          ref={imgRef}
+          key={`img-${photo.id || currentIndex}`}
+          src={fullLoaded ? (photo.displayUrl || photo.url) : (photo.thumbnailUrl || photo.displayUrl || photo.url)}
           alt={`Photo ${currentIndex + 1}`}
           className={styles.image}
-          style={{
-            transform: `scale(${scale}) translate(${pan.x / scale}px, ${pan.y / scale}px)`,
-          }}
           draggable={false}
         />
+
+        {/* Hidden preloader: loads display-quality (1920px) in background.
+            When done, browser caches it, and we swap the src above (instant). */}
+        {photo.thumbnailUrl && !fullLoaded && (
+          <img
+            key={`preload-${photo.id || currentIndex}`}
+            src={photo.displayUrl || photo.url}
+            alt=""
+            className={styles.preloader}
+            onLoad={() => setFullLoaded(true)}
+            onError={() => setFullLoaded(true)}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Loading indicator — only when showing thumbnail, not full-res */}
+        {photo.thumbnailUrl && !fullLoaded && (
+          <div className={styles.imageSpinner}>
+            <div className={styles.spinnerRing} />
+          </div>
+        )}
       </div>
 
       {/* Zoom controls */}
@@ -254,6 +368,13 @@ export default function PhotoLightbox({
           </button>
         )}
       </div>
+
+      <DownloadModal
+        isOpen={showDownloadModal}
+        onClose={() => setShowDownloadModal(false)}
+        onConfirm={handleDownloadConfirm}
+        photos={photo ? [photo] : []}
+      />
     </div>,
     document.body
   );

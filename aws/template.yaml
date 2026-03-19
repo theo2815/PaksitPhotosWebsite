@@ -37,21 +37,25 @@ Parameters:
   RekognitionTPS:
     Type: Number
     Description: Reserved concurrency matching your Rekognition IndexFaces TPS quota. Lower if your account has limited Lambda concurrency.
+    # uncomment this if the quotas in aws is already approved i will manually change this dont change it
+    #Default: 100
     Default: 5
     MinValue: 1
+    # uncomment this if the quotas in aws is already approved i will manually change this dont change it
+    #MaxValue: 200
     MaxValue: 100
 
   LambdaTimeout:
     Type: Number
-    Description: Lambda function timeout in seconds
-    Default: 60
+    Description: Lambda function timeout in seconds (increased to 120s to handle large images safely)
+    Default: 120
 
   SQSBatchSize:
     Type: Number
     Description: Number of SQS messages per Lambda invocation
-    Default: 10
+    Default: 15
     MinValue: 1
-    MaxValue: 10
+    MaxValue: 20
 
 # ---------------------------------------------------------------------------
 # Resources
@@ -70,7 +74,7 @@ Resources:
     Type: AWS::SQS::Queue
     Properties:
       QueueName: PaksitPhotos-IndexQueue
-      VisibilityTimeout: 360  # 6x Lambda timeout
+      VisibilityTimeout: 720  # 6x Lambda timeout (120s × 6 = 720s)
       ReceiveMessageWaitTimeSeconds: 20  # long polling
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt IndexDLQ.Arn
@@ -135,7 +139,9 @@ Resources:
                 Effect: Allow
                 Action:
                   - s3:PutObject
-                Resource: !Sub 'arn:aws:s3:::${S3BucketName}/thumbnails/*'
+                Resource:
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/thumbnails/*'
+                  - !Sub 'arn:aws:s3:::${S3BucketName}/display/*'
               - Sid: SQSAccess
                 Effect: Allow
                 Action:
@@ -154,7 +160,8 @@ Resources:
       CodeUri: lambda/
       Timeout: !Ref LambdaTimeout
       MemorySize: 1536
-      ReservedConcurrentExecutions: 2  # ~2 Lambdas × 10 batch ≈ 5 TPS (current limit). Raise to 15 when 100 TPS quota is approved.
+      #ReservedConcurrentExecutions: 50  # 50 Lambdas × 5 concurrent per batch. Matches 100 TPS Rekognition quota. - i will manually uncomment this when the aws quota is already approved
+      ReservedConcurrentExecutions: 15  # ~15 Lambdas × 15 batch ≈ 100+ TPS. Lower if Rekognition quota
       Role: !GetAtt FaceIndexerRole.Arn
       Environment:
         Variables:

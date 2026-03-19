@@ -2,6 +2,9 @@ import { API_ROUTES } from '@/constants/apiRoutes';
 
 const PRESIGN_BATCH_SIZE = 500;
 const REGISTER_BATCH_SIZE = 500;
+const HASH_CONCURRENCY = 8;
+const MAX_UPLOAD_RETRIES = 2;
+const RETRY_BASE_DELAY_MS = 1000;
 
 /**
  * Compute SHA-256 hash of a File using the Web Crypto API.
@@ -31,63 +34,74 @@ export async function hashFiles(files) {
 /**
  * Request presigned S3 PUT URLs for a batch of files.
  * Sends file hashes so the server can detect duplicates.
+ * Batches are sent in parallel (independent of each other).
  * Returns { urls, duplicates }.
  */
 export async function getPresignedUrls(eventId, files, fileHashes) {
-  const allUrls = [];
-  const allDuplicates = [];
-
+  const batches = [];
   for (let i = 0; i < files.length; i += PRESIGN_BATCH_SIZE) {
-    const batch = files.slice(i, i + PRESIGN_BATCH_SIZE);
-    const payload = batch.map((f) => ({
-      name: f.name,
-      type: f.type,
-      hash: fileHashes?.get(f) || null,
-    }));
-
-    const response = await fetch(API_ROUTES.UPLOAD_PRESIGN, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ eventId, files: payload }),
-    });
-
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error?.message || 'Failed to get presigned URLs');
-    allUrls.push(...result.urls);
-    if (result.duplicates?.length) allDuplicates.push(...result.duplicates);
+    batches.push(files.slice(i, i + PRESIGN_BATCH_SIZE));
   }
 
-  return { urls: allUrls, duplicates: allDuplicates };
+  const results = await Promise.all(
+    batches.map(async (batch) => {
+      const payload = batch.map((f) => ({
+        name: f.name,
+        type: f.type,
+        size: f.size,
+        hash: fileHashes?.get(f) || null,
+      }));
+
+      const response = await fetch(API_ROUTES.UPLOAD_PRESIGN, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId, files: payload }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || 'Failed to get presigned URLs');
+      return result;
+    })
+  );
+
+  return {
+    urls: results.flatMap((r) => r.urls),
+    duplicates: results.flatMap((r) => r.duplicates || []),
+  };
 }
 
 /**
  * Register photos in the database BEFORE uploading to S3.
  * This ensures Lambda can find DB rows when S3 ObjectCreated triggers fire.
- * Chunks into batches of 500 to handle large uploads.
+ * Batches are sent in parallel (each batch is an independent insert).
  */
 async function registerPhotos(eventId, presignedUrls) {
-  let totalInserted = 0;
-
+  const batches = [];
   for (let i = 0; i < presignedUrls.length; i += REGISTER_BATCH_SIZE) {
-    const batch = presignedUrls.slice(i, i + REGISTER_BATCH_SIZE);
-    const files = batch.map((u) => ({
-      s3Key: u.s3Key,
-      filename: u.filename,
-      hash: u.hash || null,
-    }));
-
-    const response = await fetch(API_ROUTES.UPLOAD_COMPLETE, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ eventId, files }),
-    });
-
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error?.message || 'Failed to register photos');
-    totalInserted += result.inserted;
+    batches.push(presignedUrls.slice(i, i + REGISTER_BATCH_SIZE));
   }
 
-  return totalInserted;
+  const results = await Promise.all(
+    batches.map(async (batch) => {
+      const files = batch.map((u) => ({
+        s3Key: u.s3Key,
+        filename: u.filename,
+        hash: u.hash || null,
+      }));
+
+      const response = await fetch(API_ROUTES.UPLOAD_COMPLETE, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ eventId, files }),
+      });
+
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || 'Failed to register photos');
+      return result.inserted;
+    })
+  );
+
+  return results.reduce((sum, n) => sum + n, 0);
 }
 
 /**
@@ -123,6 +137,31 @@ export function uploadFileToS3(uploadUrl, file, contentType, onProgress) {
 }
 
 /**
+ * Upload a single file with automatic retry on transient failures.
+ * Retries up to MAX_UPLOAD_RETRIES times with exponential backoff.
+ */
+async function uploadFileWithRetry(uploadUrl, file, contentType, onProgress, signal) {
+  let lastError;
+  for (let attempt = 0; attempt <= MAX_UPLOAD_RETRIES; attempt++) {
+    try {
+      if (signal?.aborted) throw new Error('Upload cancelled');
+      await uploadFileToS3(uploadUrl, file, contentType, onProgress);
+      return; // success
+    } catch (error) {
+      lastError = error;
+      // Don't retry user-initiated cancellations
+      if (error.message === 'Upload cancelled' || signal?.aborted) throw error;
+      if (attempt < MAX_UPLOAD_RETRIES) {
+        const delay = RETRY_BASE_DELAY_MS * Math.pow(2, attempt);
+        await new Promise((r) => setTimeout(r, delay));
+        onProgress?.(0); // reset progress bar for retry
+      }
+    }
+  }
+  throw lastError;
+}
+
+/**
  * Register uploaded files in the database as 'pending'.
  * Face indexing happens asynchronously via S3 -> SQS -> Lambda.
  * Returns { inserted, total, message }.
@@ -140,16 +179,17 @@ export async function markUploadComplete(eventId, files) {
 }
 
 /**
- * Orchestrate batch upload with concurrency control and duplicate detection.
- * 1. Hash all files (SHA-256) for duplicate detection
- * 2. Request presigned URLs (server checks for existing hashes in event)
- * 3. Register non-duplicate photos in DB
- * 4. Upload to S3 concurrently
+ * Orchestrate batch upload with concurrency control and optional duplicate detection.
+ *
+ * When checkDuplicates is false (default), hashing is skipped entirely and uploads
+ * start immediately — removing 4+ seconds of dead time for 200 files and 3+ minutes
+ * for 10k files.
  *
  * @param {string} eventId
  * @param {File[]} files
  * @param {Object} options
- * @param {number} options.concurrency - max concurrent uploads (default 10)
+ * @param {number} options.concurrency - max concurrent uploads (default 20)
+ * @param {boolean} options.checkDuplicates - hash files for dedup (default false)
  * @param {Function} options.onFileProgress - (fileIndex, progress) callback
  * @param {Function} options.onFileComplete - (fileIndex) callback
  * @param {Function} options.onFileFailed - (fileIndex, error) callback
@@ -160,7 +200,8 @@ export async function markUploadComplete(eventId, files) {
  */
 export async function uploadBatch(eventId, files, options = {}) {
   const {
-    concurrency = 10,
+    concurrency = 20,
+    checkDuplicates = false,
     onFileProgress,
     onFileComplete,
     onFileFailed,
@@ -169,32 +210,37 @@ export async function uploadBatch(eventId, files, options = {}) {
     signal,
   } = options;
 
-  // Step 1: Compute SHA-256 hashes for all files (parallel with progress)
-  onHashProgress?.(0, files.length);
+  // Step 1: Compute SHA-256 hashes only when duplicate checking is enabled.
+  // Skipping this removes the biggest perceived latency bottleneck.
   const fileHashes = new Map();
-  let hashDone = 0;
-  const HASH_CONCURRENCY = 4;
 
-  async function hashWorker(queue) {
-    while (queue.length > 0) {
-      if (signal?.aborted) throw new Error('Upload cancelled');
-      const file = queue.pop();
-      const hash = await hashFile(file);
-      fileHashes.set(file, hash);
-      hashDone++;
-      onHashProgress?.(hashDone, files.length);
+  if (checkDuplicates) {
+    onHashProgress?.(0, files.length);
+    let hashDone = 0;
+
+    async function hashWorker(queue) {
+      while (queue.length > 0) {
+        if (signal?.aborted) throw new Error('Upload cancelled');
+        const file = queue.pop();
+        const hash = await hashFile(file);
+        fileHashes.set(file, hash);
+        hashDone++;
+        onHashProgress?.(hashDone, files.length);
+      }
     }
+
+    const hashQueue = [...files];
+    const hashWorkers = Array.from(
+      { length: Math.min(HASH_CONCURRENCY, files.length) },
+      () => hashWorker(hashQueue)
+    );
+    await Promise.all(hashWorkers);
   }
 
-  const hashQueue = [...files];
-  const hashWorkers = Array.from(
-    { length: Math.min(HASH_CONCURRENCY, files.length) },
-    () => hashWorker(hashQueue)
+  // Step 2: Get presigned URLs (server skips dedup when no hashes are provided)
+  const { urls: presignedUrls, duplicates } = await getPresignedUrls(
+    eventId, files, checkDuplicates ? fileHashes : null
   );
-  await Promise.all(hashWorkers);
-
-  // Step 2: Get presigned URLs (server filters out duplicates)
-  const { urls: presignedUrls, duplicates } = await getPresignedUrls(eventId, files, fileHashes);
 
   // Notify caller about duplicates
   if (duplicates.length > 0) {
@@ -236,7 +282,7 @@ export async function uploadBatch(eventId, files, options = {}) {
   // Step 3: Register all non-duplicate photos in DB BEFORE uploading to S3
   const registered = await registerPhotos(eventId, presignedUrls);
 
-  // Step 4: Upload to S3 concurrently
+  // Step 4: Upload to S3 concurrently with automatic retry
   const uploaded = [];
   const failed = [];
   let currentIndex = 0;
@@ -249,11 +295,12 @@ export async function uploadBatch(eventId, files, options = {}) {
       const { urlInfo, file, originalIndex } = urlFileMap[idx];
 
       try {
-        await uploadFileToS3(
+        await uploadFileWithRetry(
           urlInfo.uploadUrl,
           file,
           urlInfo.contentType,
-          (progress) => onFileProgress?.(originalIndex, progress)
+          (progress) => onFileProgress?.(originalIndex, progress),
+          signal
         );
         uploaded.push({ s3Key: urlInfo.s3Key, filename: urlInfo.filename });
         onFileComplete?.(originalIndex);

@@ -10,6 +10,7 @@ import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { Button, Skeleton, EmptyState, Modal, ConfirmDialog } from '@/components/ui';
 import { EventForm } from '@/components/events';
 import { PhotoLightbox } from '@/components/gallery';
+import EventFaceSearch from '@/components/search/EventFaceSearch';
 import { formatDate } from '@/lib/utils/formatters';
 import styles from './page.module.css';
 
@@ -430,6 +431,8 @@ export default function EventDetailPage({ params }) {
         onCoverChange={(updatedEvent) => setEvent(updatedEvent)}
         showToast={showToast}
       />
+
+      <EventFaceSearch eventId={eventId} showToast={showToast} />
 
       <div className={styles.headerSection}>
         <div className={styles.eventInfo}>

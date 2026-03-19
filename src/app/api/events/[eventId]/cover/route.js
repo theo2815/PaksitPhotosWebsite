@@ -1,8 +1,12 @@
 import { NextResponse } from 'next/server';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import sharp from 'sharp';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { resolveCoverUrls } from '@/lib/aws/coverUrls';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // POST — get a presigned upload URL for a new cover photo
 export async function POST(request, { params }) {
@@ -14,6 +18,9 @@ export async function POST(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
     const { fileName, contentType } = await request.json();
 
     const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -55,6 +62,9 @@ export async function PUT(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
     const { s3Key } = await request.json();
 
     if (!s3Key) {
@@ -91,17 +101,52 @@ export async function PUT(request, { params }) {
 
     // Delete old cover from S3 if it was a dedicated cover (not a gallery photo)
     if (existing?.cover_photo_s3_key?.startsWith('covers/')) {
-      const s3 = getS3Client();
+      const oldKey = existing.cover_photo_s3_key;
+      const s3Del = getS3Client();
       try {
-        await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: existing.cover_photo_s3_key }));
+        await Promise.all([
+          s3Del.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey })),
+          s3Del.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey.replace(/^covers\//, 'covers-thumb/') })),
+          s3Del.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey.replace(/^covers\//, 'covers-display/') })),
+        ]);
       } catch { /* best effort cleanup */ }
     }
 
     const s3 = getS3Client();
-    const getCmd = new GetObjectCommand({ Bucket: S3_BUCKET, Key: s3Key });
-    const coverUrl = await getSignedUrl(s3, getCmd, { expiresIn: 3600 });
 
-    return NextResponse.json({ data: { ...data, cover_url: coverUrl } });
+    // Generate optimized versions for dedicated cover uploads
+    if (s3Key.startsWith('covers/')) {
+      try {
+        const original = await s3.send(new GetObjectCommand({ Bucket: S3_BUCKET, Key: s3Key }));
+        const imgBuffer = Buffer.from(await original.Body.transformToByteArray());
+
+        const [thumbBuf, displayBuf] = await Promise.all([
+          sharp(imgBuffer).resize({ width: 400, withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer(),
+          sharp(imgBuffer).resize({ width: 1920, withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer(),
+        ]);
+
+        await Promise.all([
+          s3.send(new PutObjectCommand({
+            Bucket: S3_BUCKET,
+            Key: s3Key.replace(/^covers\//, 'covers-thumb/'),
+            Body: thumbBuf,
+            ContentType: 'image/jpeg',
+          })),
+          s3.send(new PutObjectCommand({
+            Bucket: S3_BUCKET,
+            Key: s3Key.replace(/^covers\//, 'covers-display/'),
+            Body: displayBuf,
+            ContentType: 'image/jpeg',
+          })),
+        ]);
+      } catch (err) {
+        console.warn('Cover optimization failed, will serve original:', err.message);
+      }
+    }
+
+    const urls = await resolveCoverUrls(s3Key);
+
+    return NextResponse.json({ data: { ...data, ...urls } });
   } catch (error) {
     console.error('Cover photo PUT error:', error);
     return NextResponse.json(
@@ -120,6 +165,9 @@ export async function DELETE(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
 
     // Get the current cover key
     const { data: existing } = await supabase
@@ -140,8 +188,13 @@ export async function DELETE(request, { params }) {
     // Delete the S3 object if it's a dedicated cover upload
     if (existing?.cover_photo_s3_key?.startsWith('covers/')) {
       const s3 = getS3Client();
+      const oldKey = existing.cover_photo_s3_key;
       try {
-        await s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: existing.cover_photo_s3_key }));
+        await Promise.all([
+          s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey })),
+          s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey.replace(/^covers\//, 'covers-thumb/') })),
+          s3.send(new DeleteObjectCommand({ Bucket: S3_BUCKET, Key: oldKey.replace(/^covers\//, 'covers-display/') })),
+        ]);
       } catch { /* best effort cleanup */ }
     }
 

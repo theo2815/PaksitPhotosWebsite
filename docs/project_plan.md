@@ -49,7 +49,9 @@
 | Download matching photos | 🔴 Must have |
 | Upload processing status | 🟡 Should have |
 | Event photo count / stats | 🟡 Should have |
-| Batch download (ZIP) | 🟢 Nice to have |
+| Batch download (ZIP) | ✅ Implemented |
+
+> **Note:** The database schema below reflects the initial migration (001). Later migrations (002–009) added columns like `display_url` on photos, cover photo support, file hashing, performance indexes, and RLS policy refinements. See `supabase/migrations/` for the full current schema.
 
 ---
 
@@ -82,7 +84,7 @@
 | Database + Auth | Supabase |
 | Photo Storage | AWS S3 |
 | Face AI | AWS Rekognition |
-| Deployment | Vercel (or AWS Amplify) |
+| Deployment | Vercel |
 
 ---
 
@@ -175,7 +177,7 @@ CREATE INDEX idx_photo_status ON photos(processing_status);
 | Task | Details | Status |
 |---|---|---|
 | Presigned URL API | `POST /api/upload/presign` — batch presigned URLs | ✅ Done |
-| Upload Complete API | `POST /api/upload/complete` — insert photos, call Rekognition, store face mappings | ✅ Done |
+| Upload Complete API | `POST /api/upload/complete` — bulk insert photo rows as 'pending', return immediately (Rekognition indexing handled by Lambda) | ✅ Done |
 | Photos API | `GET /api/photos` (with eventId filter), `GET/DELETE /api/photos/[photoId]` | ✅ Done |
 | DropZone UI | Drag-and-drop, select files, show queue | ✅ Done |
 | Direct S3 upload | Browser → S3 using presigned URLs (10 concurrent) | ✅ Done |
@@ -190,7 +192,7 @@ CREATE INDEX idx_photo_status ON photos(processing_status);
 
 - **Presigned URLs**: `POST /api/upload/presign` generates S3 PUT URLs with 1-hour expiry. S3 key pattern: `events/{eventId}/{uuid}_{filename}`.
 - **Upload orchestration**: Client-side `uploadService.js` manages 10 concurrent uploads via XMLHttpRequest for progress tracking.
-- **Processing flow**: After all files reach S3, `POST /api/upload/complete` inserts photo records, calls Rekognition `IndexFaces`, stores face mappings, and updates the event photo count.
+- **Processing flow**: S3 ObjectCreated events trigger SQS → Lambda for Rekognition `IndexFaces`, thumbnail/display image generation, and face mapping storage. The API route (`/api/upload/complete`) only inserts photo rows and returns immediately.
 - **Photo display**: Event detail page fetches photos via `GET /api/photos?eventId=xxx` with presigned GET URLs generated server-side.
 - **Photo deletion**: Removes S3 object, Rekognition face entries, and database records in a single transaction.
 
@@ -204,19 +206,21 @@ CREATE INDEX idx_photo_status ON photos(processing_status);
 
 ---
 
-### Phase 3: Face Search + Download (Weeks 5–6)
+### Phase 3: Face Search + Download (Weeks 5–6) ✅ COMPLETE
 
 > The core value feature — find a person across thousands of photos.
 
-| Task | Details |
-|---|---|
-| Face search API | `POST /api/search/face` — accepts photo, calls SearchFacesByImage |
-| Face search UI | Upload a reference photo, select event to search within |
-| Results display | Grid of matching photos with confidence scores |
-| Photo lightbox | Full-screen view of matched photos |
-| Single download | Click to download one photo |
-| Batch download | Select multiple → download as ZIP |
-| Search history | Recent searches with result counts |
+| Task | Details | Status |
+|---|---|---|
+| Face search API | `POST /api/search/face` — accepts photo(s), calls SearchFacesByImage | ✅ Done |
+| Face search UI (global) | Upload reference photos, select event or search all events | ✅ Done |
+| Face search UI (per-event) | EventFaceSearch component on event detail page | ✅ Done |
+| Results display | Grid of matching photos with confidence scores | ✅ Done |
+| Photo lightbox | Full-screen view with zoom (1x–3x), keyboard nav, drag panning | ✅ Done |
+| Single download | Download from lightbox with custom filename prompt | ✅ Done |
+| Bulk download (presigned URLs) | Select multiple → download via hidden iframes with filename prefix | ✅ Done |
+| Batch download (ZIP) | `POST /api/photos/download/batch` — server-side ZIP streaming | ✅ Done |
+| Search history | Recent searches with result counts | ⬜ Not implemented |
 
 #### User Flow
 ```
@@ -290,7 +294,7 @@ Client selects photos → downloads them
 
 | Feature | When |
 |---|---|
-| Batch download as ZIP | If client requests it |
+| Search history / recent searches | If client requests it |
 | Event archiving | When storage costs grow |
 | Multi-user support | If client hires staff |
 
@@ -303,7 +307,7 @@ Client selects photos → downloads them
 | **Phase 0**: Setup | Week 1 | Services configured, dev server running | ✅ Complete |
 | **Phase 1**: Auth + Events | Week 2 | Login, create events | ✅ Complete |
 | **Phase 2**: Upload Pipeline | Weeks 3–4 | Bulk upload → S3 → Rekognition processing | ✅ Complete |
-| **Phase 3**: Face Search | Weeks 5–6 | Search by face, download matches | ⬜ Next |
+| **Phase 3**: Face Search | Weeks 5–6 | Search by face, download matches | ✅ Complete |
 | **Phase 4**: Polish + Testing | Week 7 | UI polish, load testing | ⬜ Pending |
 | **Phase 5**: Deployment | Week 8 | Live in production | ⬜ Pending |
 
@@ -313,10 +317,11 @@ Client selects photos → downloads them
 
 ## 7. Recommended Next Steps
 
-1. **Configure S3 CORS** → ensure presigned upload URLs work from the browser
-2. **Request Rekognition quota increase** → default is 50 TPS, may need more for 20K photos
-3. **Test upload pipeline** → upload a small batch (10–50 photos) end-to-end
-4. **Start Phase 3** — build face search API (`SearchFacesByImage`) and search UI
+1. **Start Phase 4** — UI polish, responsive design, loading states, error handling
+2. **Load test with real photos** → upload 1,000+ photos, verify Lambda pipeline end-to-end
+3. **Test face search accuracy** → test with 20+ reference photos across different events
+4. **Request Rekognition quota increase** → default is 5 TPS, may need more for 20K photos
+5. **Migrate AWS region** → see `docs/pre-deployment-checklist.md` before deploying to production
 
 ## 8. Tech Stack Updates
 

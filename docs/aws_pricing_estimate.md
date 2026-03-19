@@ -8,7 +8,7 @@
 
 | Service | Purpose | Pricing Model |
 |---|---|---|
-| **AWS Rekognition** | AI — face detection & bib OCR | Pay per API call, billed monthly |
+| **AWS Rekognition** | AI — face detection & search | Pay per API call, billed monthly |
 | **AWS S3** | Storage — keeps all photo files | Pay per GB stored, billed monthly |
 
 ---
@@ -22,16 +22,12 @@
 | Feature | 10K Photos | 15K Photos | 20K Photos |
 |---|---|---|---|
 | Face detection (`IndexFaces`) | $10 (₱560) | $15 (₱840) | $20 (₱1,120) |
-| Bib OCR (`DetectText`) | $10 (₱560) | $15 (₱840) | $20 (₱1,120) |
-| **Both features** | **$20** (₱1,120) | **$30** (₱1,680) | **$40** (₱2,240) |
-| **Face only** | **$10** (₱560) | **$15** (₱840) | **$20** (₱1,120) |
 
 ### Ongoing AI Costs (after upload)
 
 | Item | Cost |
 |---|---|
 | Face search (per participant selfie search) | **$0.001/search** (₱0.056) |
-| Bib number search | **FREE** (database lookup) |
 | Face storage | **$0.00001/face/month** |
 | Browsing gallery | **FREE** |
 
@@ -85,29 +81,20 @@
 
 ## Monthly Bill Scenarios
 
-### Single Event Month (20K photos, face + bib)
+### Single Event Month (20K photos, face indexing)
 
 | Item | Cost |
 |---|---|
-| Rekognition — AI processing | $40 |
+| Rekognition — face indexing | $20 |
 | Rekognition — 1K face searches | $1 |
 | S3 — storing 200 GB | $4.60 |
-| **Total** | **~$46** (₱2,576) |
+| **Total** | **~$26** (₱1,456) |
 
-### 4-Event Month (80K photos, face + bib)
-
-| Item | Cost |
-|---|---|
-| Rekognition — AI processing | $160 |
-| Rekognition — 5K face searches | $5 |
-| S3 — storing 800 GB (cumulative) | $18.40 |
-| **Total** | **~$183** (₱10,248) |
-
-### 4-Event Month (face detection only, no bib OCR)
+### 4-Event Month (80K photos, face indexing)
 
 | Item | Cost |
 |---|---|
-| Rekognition — face only | $80 |
+| Rekognition — face indexing | $80 |
 | Rekognition — 5K face searches | $5 |
 | S3 — storing 800 GB (cumulative) | $18.40 |
 | **Total** | **~$103** (₱5,768) |
@@ -120,7 +107,6 @@
 |---|---|
 | S3 storage (keeps all photos) | Depends on total GB stored |
 | Face searches | $0.001 per search |
-| Bib searches | FREE |
 | Face storage (Rekognition) | ~$2–20/mo depending on total faces |
 
 ---

@@ -11,7 +11,7 @@ const supabase = createClient(
 
 const BUCKET = process.env.S3_BUCKET_NAME;
 const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
-const RETENTION_DAYS = parseInt(process.env.RETENTION_DAYS || '30', 10);
+const RETENTION_DAYS = Math.max(1, parseInt(process.env.RETENTION_DAYS || '30', 10));
 
 /**
  * Delete all S3 objects under a given prefix (handles pagination).
@@ -83,10 +83,9 @@ export async function handler() {
 
   console.log(`Found ${expiredEvents.length} expired event(s)`);
 
-  const results = [];
-
-  for (const event of expiredEvents) {
-    try {
+  // Process all expired events in parallel so a single failure doesn't block others
+  const settled = await Promise.allSettled(
+    expiredEvents.map(async (event) => {
       console.log(`Cleaning event "${event.name}" (${event.id}), created ${event.created_at}`);
 
       // 1. Collect face IDs for this event
@@ -97,17 +96,15 @@ export async function handler() {
 
       const faceIds = faceMappings?.map((m) => m.face_id).filter(Boolean) || [];
 
-      // 2. Delete faces from Rekognition
-      let facesDeleted = 0;
-      if (faceIds.length > 0) {
-        facesDeleted = await deleteRekognitionFaces(faceIds);
-      }
+      // 2. Delete faces from Rekognition + S3 prefixes in parallel
+      const [facesDeleted, s3Deleted, thumbsDeleted, displayDeleted] = await Promise.all([
+        faceIds.length > 0 ? deleteRekognitionFaces(faceIds) : Promise.resolve(0),
+        deleteS3Prefix(`events/${event.id}/`),
+        deleteS3Prefix(`thumbnails/${event.id}/`),
+        deleteS3Prefix(`display/${event.id}/`),
+      ]);
 
-      // 3. Delete S3 objects (originals + thumbnails)
-      const s3Deleted = await deleteS3Prefix(`events/${event.id}/`);
-      const thumbsDeleted = await deleteS3Prefix(`thumbnails/${event.id}/`);
-
-      // 4. Delete event from DB (cascades to photos + face_mappings)
+      // 3. Delete event from DB (cascades to photos + face_mappings)
       const { error: deleteError } = await supabase
         .from('events')
         .delete()
@@ -115,13 +112,17 @@ export async function handler() {
 
       if (deleteError) throw deleteError;
 
-      console.log(`  Cleaned: ${s3Deleted + thumbsDeleted} S3 objects, ${facesDeleted} faces`);
-      results.push({ eventId: event.id, name: event.name, s3Deleted: s3Deleted + thumbsDeleted, facesDeleted });
-    } catch (err) {
-      console.error(`  Failed to clean event ${event.id}:`, err.message);
-      results.push({ eventId: event.id, name: event.name, error: err.message });
-    }
-  }
+      const totalS3 = s3Deleted + thumbsDeleted + displayDeleted;
+      console.log(`  Cleaned: ${totalS3} S3 objects, ${facesDeleted} faces`);
+      return { eventId: event.id, name: event.name, s3Deleted: totalS3, facesDeleted };
+    })
+  );
+
+  const results = settled.map((r, i) => {
+    if (r.status === 'fulfilled') return r.value;
+    console.error(`  Failed to clean event ${expiredEvents[i].id}:`, r.reason?.message);
+    return { eventId: expiredEvents[i].id, name: expiredEvents[i].name, error: r.reason?.message };
+  });
 
   const summary = {
     cleaned: results.filter((r) => !r.error).length,

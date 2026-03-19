@@ -230,6 +230,10 @@
   aspect-ratio: 1;
   background-color: var(--color-surface);
   cursor: pointer;
+  /* Native browser virtualization — browser skips rendering off-screen cells.
+     contain-intrinsic-size reserves space so layout doesn't shift on scroll. */
+  content-visibility: auto;
+  contain-intrinsic-size: 0 200px;
 }
 
 .photoImage {

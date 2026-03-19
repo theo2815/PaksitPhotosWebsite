@@ -11,6 +11,10 @@ const spaceGrotesk = Space_Grotesk({
 export const metadata = {
   title: 'PaksitPhotos Admin',
   description: 'Internal tool for managing marathon event photos',
+  icons: {
+    icon: '/paksit-logo.jpg',
+    apple: '/paksit-logo.jpg',
+  },
 };
 
 export default function RootLayout({ children }) {

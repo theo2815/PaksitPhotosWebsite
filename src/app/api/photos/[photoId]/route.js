@@ -6,6 +6,8 @@ import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getRekognitionClient, FACE_COLLECTION_ID } from '@/lib/aws/rekognition';
 import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function GET(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
@@ -15,6 +17,9 @@ export async function GET(request, { params }) {
     }
 
     const { photoId } = await params;
+    if (!UUID_REGEX.test(photoId)) {
+      return NextResponse.json({ error: { message: 'Invalid photo ID' } }, { status: 400 });
+    }
 
     const { data: photo, error } = await supabase
       .from('photos')
@@ -55,6 +60,9 @@ export async function DELETE(request, { params }) {
     }
 
     const { photoId } = await params;
+    if (!UUID_REGEX.test(photoId)) {
+      return NextResponse.json({ error: { message: 'Invalid photo ID' } }, { status: 400 });
+    }
 
     const { data: photo, error: fetchError } = await supabase
       .from('photos')
@@ -70,10 +78,13 @@ export async function DELETE(request, { params }) {
     }
 
     const s3 = getS3Client();
-    // Delete original and thumbnail from S3
+    // Delete original, thumbnail, and display image from S3
     const deleteKeys = [{ Key: photo.s3_key }];
     if (photo.thumbnail_url) {
       deleteKeys.push({ Key: photo.thumbnail_url });
+    }
+    if (photo.display_url) {
+      deleteKeys.push({ Key: photo.display_url });
     }
     await Promise.all(
       deleteKeys.map((obj) =>

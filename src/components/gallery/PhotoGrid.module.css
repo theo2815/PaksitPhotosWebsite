@@ -1,0 +1,38 @@
+/* Fallback non-virtualized grid (used for skeletons only) */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+@media (max-width: 640px) {
+  .grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 0.5rem;
+  }
+}
+
+/* Virtualized container — fills available space from parent */
+.virtualContainer {
+  flex: 1;
+  min-height: 400px;
+  height: calc(100vh - 220px);
+  overflow: hidden; /* FixedSizeGrid handles its own scroll */
+}
+
+.skeletonItem {
+  aspect-ratio: 1;
+  border-radius: 8px;
+}
+
+.sentinel {
+  display: flex;
+  justify-content: center;
+  padding: 1.5rem 0;
+  min-height: 1px;
+}
+
+.loadingMore {
+  display: flex;
+  justify-content: center;
+}

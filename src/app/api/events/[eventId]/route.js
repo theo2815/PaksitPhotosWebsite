@@ -5,6 +5,9 @@ import { DeleteFacesCommand } from '@aws-sdk/client-rekognition';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getRekognitionClient, FACE_COLLECTION_ID } from '@/lib/aws/rekognition';
 import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { resolveCoverUrls } from '@/lib/aws/coverUrls';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(request, { params }) {
   try {
@@ -16,6 +19,9 @@ export async function GET(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
 
     const { data, error } = await supabase
       .from('events')
@@ -33,14 +39,13 @@ export async function GET(request, { params }) {
     let eventData = data;
     if (data.cover_photo_s3_key) {
       try {
-        const s3 = getS3Client();
-        const command = new GetObjectCommand({ Bucket: S3_BUCKET, Key: data.cover_photo_s3_key });
-        eventData = { ...data, cover_url: await getSignedUrl(s3, command, { expiresIn: 3600 }) };
+        const urls = await resolveCoverUrls(data.cover_photo_s3_key);
+        eventData = { ...data, ...urls };
       } catch {
-        eventData = { ...data, cover_url: null };
+        eventData = { ...data, cover_url: null, cover_thumb_url: null };
       }
     } else {
-      eventData = { ...data, cover_url: null };
+      eventData = { ...data, cover_url: null, cover_thumb_url: null };
     }
 
     return NextResponse.json({ data: eventData });
@@ -63,6 +68,9 @@ export async function PUT(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
     const body = await request.json();
 
     const ALLOWED_FIELDS = ['name', 'date', 'location', 'status'];
@@ -138,6 +146,9 @@ export async function DELETE(request, { params }) {
     }
 
     const { eventId } = await params;
+    if (!UUID_REGEX.test(eventId)) {
+      return NextResponse.json({ error: { message: 'Invalid event ID' } }, { status: 400 });
+    }
 
     // 1. Collect all face IDs for Rekognition cleanup
     const { data: faceMappings } = await supabase

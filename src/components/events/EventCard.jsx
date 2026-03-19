@@ -5,7 +5,7 @@ import { formatDateShort } from '@/lib/utils/formatters';
 import styles from './EventCard.module.css';
 
 export default function EventCard({ event, onDelete, style }) {
-  const { id, name, date, location, description, photo_count, cover_url } = event;
+  const { id, name, date, location, description, photo_count, cover_url, cover_thumb_url } = event;
 
   const handleDelete = (e) => {
     e.preventDefault();
@@ -17,8 +17,13 @@ export default function EventCard({ event, onDelete, style }) {
     <Link href={`/events/${id}`} className={styles.link} style={style}>
       <div className={styles.card}>
         <div className={styles.coverArea}>
-          {cover_url ? (
-            <img src={cover_url} alt={name} className={styles.coverImage} loading="lazy" />
+          {(cover_thumb_url || cover_url) ? (
+            <img
+              src={cover_thumb_url || cover_url}
+              alt={name}
+              className={styles.coverImage}
+              loading="lazy"
+            />
           ) : (
             <div className={styles.coverPlaceholder}>
               <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">

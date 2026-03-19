@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import { GetObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { resolveCoverUrls } from '@/lib/aws/coverUrls';
 
 export async function GET(request) {
   try {
@@ -47,19 +45,17 @@ export async function GET(request) {
 
     if (error) throw error;
 
-    const s3 = getS3Client();
     const eventsWithCovers = await Promise.all(
       data.map(async (event) => {
         if (event.cover_photo_s3_key) {
           try {
-            const command = new GetObjectCommand({ Bucket: S3_BUCKET, Key: event.cover_photo_s3_key });
-            const cover_url = await getSignedUrl(s3, command, { expiresIn: 3600 });
-            return { ...event, cover_url };
+            const urls = await resolveCoverUrls(event.cover_photo_s3_key);
+            return { ...event, ...urls };
           } catch {
-            return { ...event, cover_url: null };
+            return { ...event, cover_url: null, cover_thumb_url: null };
           }
         }
-        return { ...event, cover_url: null };
+        return { ...event, cover_url: null, cover_thumb_url: null };
       })
     );
 
@@ -133,6 +129,7 @@ export async function POST(request) {
           date: body.date,
           location,
           status,
+          user_id: user.id,
         }
       ])
       .select()
