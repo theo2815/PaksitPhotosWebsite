@@ -1,4 +1,8 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
+// Load .env.local first (developer override), then fall back to .env if any
+// values are still missing.
+dotenv.config({ path: '.env.local' });
+dotenv.config();
 import { createClient } from '@supabase/supabase-js';
 import { S3Client, CopyObjectCommand } from '@aws-sdk/client-s3';
 import assert from 'node:assert';
@@ -17,35 +21,47 @@ const s3 = new S3Client({ region: process.env.AWS_REGION });
 const S3_BUCKET = process.env.AWS_S3_BUCKET_NAME;
 
 const eventId = process.argv[2];
+const statusFilter = process.argv[3] || 'pending'; // default: only pending
 if (!eventId) {
-  console.error('Usage: node scripts/reprocess-photos.mjs <event-id>');
+  console.error('Usage: node scripts/reprocess-photos.mjs <event-id> [status]');
+  console.error('  status: pending (default) | failed | all');
   process.exit(1);
 }
 
-const { data, error } = await supabase
-  .from('photos')
-  .select('s3_key')
-  .eq('event_id', eventId);
+let query = supabase.from('photos').select('s3_key').eq('event_id', eventId);
+if (statusFilter !== 'all') {
+  query = query.eq('processing_status', statusFilter);
+}
+const { data, error } = await query;
 
 if (error) { console.error(error); process.exit(1); }
-console.log(`Re-triggering processing for ${data.length} photos via S3 self-copy...`);
+console.log(`Re-triggering processing for ${data.length} photos (status=${statusFilter}) via S3 self-copy...`);
 
 const reprocessedAt = new Date().toISOString();
 let sent = 0;
+let skipped = 0;
 for (const photo of data) {
-  // Self-copy with REPLACE metadata triggers s3:ObjectCreated:Copy, which the
-  // Lambda picks up through the existing S3 → SQS → Lambda flow. The Lambda
-  // only ever trusts real S3 event records (no body.s3Key backdoor).
-  await s3.send(new CopyObjectCommand({
-    Bucket: S3_BUCKET,
-    Key: photo.s3_key,
-    CopySource: `${S3_BUCKET}/${encodeURIComponent(photo.s3_key)}`,
-    MetadataDirective: 'REPLACE',
-    Metadata: { reprocessed_at: reprocessedAt },
-  }));
-
-  sent++;
-  if (sent % 10 === 0) console.log(`Re-triggered ${sent}/${data.length}`);
+  try {
+    // Self-copy with REPLACE metadata triggers s3:ObjectCreated:Copy, which the
+    // Lambda picks up through the existing S3 → SQS → Lambda flow. The Lambda
+    // only ever trusts real S3 event records (no body.s3Key backdoor).
+    await s3.send(new CopyObjectCommand({
+      Bucket: S3_BUCKET,
+      Key: photo.s3_key,
+      CopySource: `${S3_BUCKET}/${encodeURIComponent(photo.s3_key)}`,
+      MetadataDirective: 'REPLACE',
+      Metadata: { reprocessed_at: reprocessedAt },
+    }));
+    sent++;
+  } catch (err) {
+    // Most common: NoSuchKey for orphan rows where the S3 upload never landed.
+    // We log and continue rather than halt the whole batch.
+    skipped++;
+    console.warn(`Skipped ${photo.s3_key}: ${err.name || err.message}`);
+  }
+  if ((sent + skipped) % 50 === 0) {
+    console.log(`Progress: ${sent} re-triggered, ${skipped} skipped, ${data.length - sent - skipped} remaining`);
+  }
 }
 
-console.log(`Done! Re-triggered ${sent} photos. Lambda will pick these up shortly.`);
+console.log(`Done! Re-triggered ${sent}, skipped ${skipped} of ${data.length}. Lambda will pick these up shortly.`);

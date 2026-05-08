@@ -51,6 +51,16 @@ export default function UploadPage() {
     [events, selectedEventId]
   );
 
+  // Default duplicate-check ON when the event already has photos (top-up
+  // upload — overlap likely), OFF for a fresh event (overlap impossible).
+  // Re-runs only when the selected event changes, so manual toggles persist
+  // until the user switches events.
+  useEffect(() => {
+    if (selectedEvent) {
+      setCheckDuplicates((selectedEvent.photo_count || 0) > 0);
+    }
+  }, [selectedEvent?.id, selectedEvent?.photo_count]);
+
   const handleFiles = useCallback((newFiles) => {
     setFiles((prev) => [...prev, ...newFiles]);
   }, []);
@@ -226,14 +236,21 @@ export default function UploadPage() {
                 disabled={!selectedEventId}
               />
               {files.length > 0 && (
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 14, color: 'var(--text-secondary, #6b7280)', cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, fontSize: 14, color: 'var(--text-secondary, #6b7280)', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={checkDuplicates}
                     onChange={(e) => setCheckDuplicates(e.target.checked)}
-                    style={{ width: 16, height: 16, cursor: 'pointer' }}
+                    style={{ width: 16, height: 16, cursor: 'pointer', marginTop: 2, flexShrink: 0 }}
                   />
-                  Check for duplicates before upload (slower — hashes every file)
+                  <span>
+                    Check for duplicates before upload
+                    <span style={{ display: 'block', fontSize: 12, marginTop: 2 }}>
+                      {(selectedEvent?.photo_count || 0) > 0
+                        ? `Recommended — this event already has ${selectedEvent.photo_count} photo${selectedEvent.photo_count !== 1 ? 's' : ''}. Adds a hashing step before upload but skips files already uploaded.`
+                        : 'Off by default for new events. Enable only if you might re-upload the same files; adds a hashing step before upload.'}
+                    </span>
+                  </span>
                 </label>
               )}
             </>
