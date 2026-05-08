@@ -14,6 +14,7 @@ export default function FaceSearchUpload({ onSearch, searching = false, status, 
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState(null);
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
   const busy = searching || disabled;
 
@@ -59,9 +60,13 @@ export default function FaceSearchUpload({ onSearch, searching = false, status, 
   }, []);
 
   const handleFileInput = (e) => {
-    const selected = e.target.files;
+    if (e.target.files?.length) addFiles(e.target.files);
     if (fileInputRef.current) fileInputRef.current.value = '';
-    if (selected?.length) addFiles(selected);
+  };
+
+  const handleCameraInput = (e) => {
+    if (e.target.files?.length) addFiles(e.target.files);
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
   const handleDragOver = (e) => {
@@ -177,25 +182,51 @@ export default function FaceSearchUpload({ onSearch, searching = false, status, 
           onChange={handleFileInput}
         />
 
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/jpeg,image/png"
+          capture="user"
+          className={styles.fileInput}
+          onChange={handleCameraInput}
+        />
+
+        {files.length < MAX_IMAGES && (
+          <button
+            type="button"
+            className={styles.cameraBtn}
+            onClick={() => cameraInputRef.current?.click()}
+            disabled={busy}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+            </svg>
+            Take a selfie
+          </button>
+        )}
+
         {error && <p className={styles.error}>{error}</p>}
       </div>
 
       <div className={styles.optionsSection}>
-        <div className={styles.fieldGroup}>
-          <label className={styles.fieldLabel} htmlFor="event-select">Search within event</label>
-          <select
-            id="event-select"
-            className={styles.select}
-            value={eventId}
-            onChange={(e) => setEventId(e.target.value)}
-            disabled={searching}
-          >
-            <option value="">All events</option>
-            {events.map((evt) => (
-              <option key={evt.id} value={evt.id}>{evt.name}</option>
-            ))}
-          </select>
-        </div>
+        {events.length > 0 && (
+          <div className={styles.fieldGroup}>
+            <label className={styles.fieldLabel} htmlFor="event-select">Search within event</label>
+            <select
+              id="event-select"
+              className={styles.select}
+              value={eventId}
+              onChange={(e) => setEventId(e.target.value)}
+              disabled={searching}
+            >
+              <option value="">All events</option>
+              {events.map((evt) => (
+                <option key={evt.id} value={evt.id}>{evt.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <Button
           variant="primary"

@@ -23,10 +23,11 @@ const IFRAME_CLEANUP_MS = 15_000; // remove iframes after 15s (was 60s — reduc
  * @param {(p: {phase: string, current: number, total: number}) => void} opts.onProgress
  * @param {AbortSignal} [opts.signal]
  * @param {string} [opts.label] - Optional custom filename prefix (e.g. customer name)
+ * @param {string} [opts.presignUrl] - Optional override for the presign endpoint (defaults to /api/photos/download/presign)
  * @returns {Promise<{success: number, failed: number, total: number}>}
  */
 export async function downloadPhotos(photos, opts = {}) {
-  const { onProgress, signal, label } = opts;
+  const { onProgress, signal, label, presignUrl = '/api/photos/download/presign' } = opts;
   const total = photos.length;
 
   if (total === 0) return { success: 0, failed: 0, total: 0 };
@@ -35,7 +36,7 @@ export async function downloadPhotos(photos, opts = {}) {
   onProgress?.({ phase: 'preparing', current: 0, total });
 
   const keys = photos.map((p) => p.s3_key);
-  const resp = await fetch('/api/photos/download/presign', {
+  const resp = await fetch(presignUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ keys, ...(label && { label }) }),

@@ -249,10 +249,9 @@ function extractS3Key(record) {
       return decodeURIComponent(s3Record.object.key.replace(/\+/g, ' '));
     }
 
-    if (body.s3Key) {
-      return body.s3Key;
-    }
-
+    // Reprocessing must go through real S3 events. Trigger via S3 CopyObject
+    // (zero-byte self-copy) so this Lambda only ever trusts the bucket as the
+    // source of truth for which keys exist.
     throw new Error('Unrecognized message format');
   } catch (err) {
     console.error('Failed to parse SQS record:', err.message, 'body:', record.body);

@@ -28,12 +28,6 @@ Parameters:
     Description: Rekognition face collection ID
     Default: paksitphotos-faces
 
-  RetentionDays:
-    Type: Number
-    Description: Days after event creation before auto-cleanup deletes it
-    Default: 30
-    MinValue: 1
-
   RekognitionTPS:
     Type: Number
     Description: Reserved concurrency matching your Rekognition IndexFaces TPS quota. Lower if your account has limited Lambda concurrency.
@@ -214,6 +208,32 @@ Resources:
             FunctionResponseTypes:
               - ReportBatchItemFailures
 
+  # ---- Cleanup Dead Letter Queue ----
+  CleanupDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: PaksitPhotos-CleanupDLQ
+      MessageRetentionPeriod: 1209600  # 14 days
+      SqsManagedSseEnabled: true
+
+  # ---- DLQ Alarm — alert when cleanup failures accumulate ----
+  CleanupDLQAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: PaksitPhotos-CleanupDLQ-NotEmpty
+      AlarmDescription: Messages in cleanup DLQ indicate failed event-deletion runs
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt CleanupDLQ.QueueName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
   # ---- Cleanup Lambda Execution Role ----
   CleanupRole:
     Type: AWS::IAM::Role
@@ -254,6 +274,11 @@ Resources:
                 Action:
                   - rekognition:DeleteFaces
                 Resource: !Sub 'arn:aws:rekognition:${AWS::Region}:${AWS::AccountId}:collection/${RekognitionCollectionId}'
+              - Sid: CleanupDLQAccess
+                Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt CleanupDLQ.Arn
 
   # ---- Scheduled Cleanup Lambda ----
   CleanupFunction:
@@ -266,19 +291,21 @@ Resources:
       Timeout: 300
       MemorySize: 256
       Role: !GetAtt CleanupRole.Arn
+      DeadLetterQueue:
+        Type: SQS
+        TargetArn: !GetAtt CleanupDLQ.Arn
       Environment:
         Variables:
           SUPABASE_URL: !Ref SupabaseUrl
           SUPABASE_SERVICE_ROLE_KEY: !Ref SupabaseServiceRoleKey
           REKOGNITION_COLLECTION_ID: !Ref RekognitionCollectionId
           S3_BUCKET_NAME: !Ref S3BucketName
-          RETENTION_DAYS: !Ref RetentionDays
       Events:
         DailySchedule:
           Type: Schedule
           Properties:
             Schedule: rate(1 day)
-            Description: Daily cleanup of expired events
+            Description: Daily cleanup of events with scheduled_delete_at <= now
             Enabled: true
 
 # ---------------------------------------------------------------------------

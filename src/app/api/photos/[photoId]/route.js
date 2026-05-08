@@ -4,14 +4,14 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { DeleteFacesCommand } from '@aws-sdk/client-rekognition';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getRekognitionClient, FACE_COLLECTION_ID } from '@/lib/aws/rekognition';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -54,7 +54,7 @@ export async function GET(request, { params }) {
 export async function DELETE(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

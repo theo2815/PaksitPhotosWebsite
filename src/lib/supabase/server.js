@@ -87,8 +87,28 @@ export async function getSupabaseAdminClient() {
 /**
  * Auth check for API routes.
  * Uses getUser() which verifies the JWT with the Supabase Auth server.
+ * Prefer requireSession() for hot paths — getUser() is a network round-trip
+ * to Supabase Auth on every call.
  */
 export async function requireAuth(supabase) {
   const { data: { user } } = await supabase.auth.getUser();
   return user ?? null;
+}
+
+/**
+ * Lightweight auth check that reads the session from the request cookie
+ * without re-validating against the Supabase Auth server.
+ *
+ * Safe to use in API routes and dashboard layouts because middleware
+ * (`src/lib/supabase/middleware.js`) already runs `getUser()` on every
+ * request — it refreshes the session and writes a fresh signed cookie
+ * before the handler executes. By the time we reach this code, the
+ * cookie's JWT signature is trusted.
+ *
+ * Trade-off: a session revoked between middleware refreshes (≤ JWT TTL)
+ * would survive here. Acceptable for an internal admin tool.
+ */
+export async function requireSession(supabase) {
+  const { data: { session } } = await supabase.auth.getSession();
+  return session?.user ?? null;
 }

@@ -1,7 +1,7 @@
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import sharp from 'sharp';
 import { getS3Client, S3_BUCKET } from './s3';
+import { getCachedSignedUrl } from './urlCache';
 
 const THUMB_WIDTH = 400;
 const THUMB_QUALITY = 80;
@@ -77,8 +77,8 @@ export async function resolveCoverUrls(coverS3Key) {
   }
 
   const [cover_thumb_url, cover_url] = await Promise.all([
-    getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: thumbKey }), { expiresIn: 3600 }),
-    getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: displayKey }), { expiresIn: 3600 }),
+    getCachedSignedUrl(s3, thumbKey),
+    getCachedSignedUrl(s3, displayKey),
   ]);
 
   return { cover_thumb_url, cover_url };

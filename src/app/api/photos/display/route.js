@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import sharp from 'sharp';
 
 const DISPLAY_MAX_WIDTH = 1920;
@@ -23,7 +23,7 @@ const inFlight = new Map(); // photoId → Promise<string (displayKey)>
 export async function POST(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

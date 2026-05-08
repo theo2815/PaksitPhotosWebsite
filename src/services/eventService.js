@@ -155,4 +155,33 @@ export const eventService = {
       return { data: null, error };
     }
   },
+
+  updateShareSettings: async (id, settings) => {
+    try {
+      const response = await fetch(API_ROUTES.EVENT(id), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || 'Failed to update share settings');
+      return { data: result.data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+
+  rotateShareToken: async (id) => {
+    try {
+      const response = await fetch(API_ROUTES.EVENT_SHARE_ROTATE(id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error?.message || 'Failed to rotate share token');
+      return { data: result.data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
 };

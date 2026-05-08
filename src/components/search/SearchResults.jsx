@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useState, useCallback } from 'react';
+import Image from 'next/image';
 import { Button, EmptyState, Skeleton } from '@/components/ui';
 import { PhotoLightbox } from '@/components/gallery';
 import DownloadModal from '@/components/download/DownloadModal';
@@ -18,13 +19,16 @@ const ResultThumbnail = memo(function ResultThumbnail({ photo, index, selected, 
       aria-label={`Photo match ${index + 1}, ${photo.similarity}% similarity`}
     >
       {!loaded && <Skeleton height="100%" className={styles.photoSkeleton} />}
-      <img
+      <Image
         src={photo.thumbnailUrl || photo.url}
         alt={`Match ${index + 1}`}
+        fill
+        sizes="(max-width: 640px) 50vw, 200px"
         className={`${styles.photoImage} ${loaded ? styles.photoImageLoaded : ''}`}
         loading="lazy"
         onLoad={() => setLoaded(true)}
         onClick={() => !disabled && onOpen(index)}
+        unoptimized
       />
       <div className={styles.photoBadge}>
         {Math.round(photo.similarity)}%

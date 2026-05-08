@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, useRef } from 'react';
+import Image from 'next/image';
 import { useSearch } from '@/hooks/useSearch';
 import { Button, Skeleton, EmptyState } from '@/components/ui';
 import { PhotoLightbox } from '@/components/gallery';
@@ -23,13 +24,16 @@ function ResultThumbnail({ photo, index, selected, onToggle, onOpen, disabled })
       aria-label={`Match ${index + 1}, ${photo.similarity}% similar`}
     >
       {!loaded && <Skeleton height="100%" className={styles.resultSkeleton} />}
-      <img
+      <Image
         src={photo.thumbnailUrl || photo.url}
         alt={`Match ${index + 1}`}
+        fill
+        sizes="(max-width: 640px) 50vw, 200px"
         className={`${styles.resultImage} ${loaded ? styles.resultImageLoaded : ''}`}
         loading="lazy"
         onLoad={() => setLoaded(true)}
         onClick={() => !disabled && onOpen(index)}
+        unoptimized
       />
       <div className={styles.resultBadge}>{Math.round(photo.similarity)}%</div>
       <button
@@ -65,6 +69,7 @@ export default function EventFaceSearch({ eventId, showToast }) {
   const [downloadProgress, setDownloadProgress] = useState({ current: 0, total: 0 });
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const inputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
   const matches = results?.matches || [];
   const total = results?.total || 0;
@@ -121,6 +126,11 @@ export default function EventFaceSearch({ eventId, showToast }) {
   const handleInputChange = (e) => {
     if (e.target.files?.length) addFiles(e.target.files);
     if (inputRef.current) inputRef.current.value = '';
+  };
+
+  const handleCameraInputChange = (e) => {
+    if (e.target.files?.length) addFiles(e.target.files);
+    if (cameraInputRef.current) cameraInputRef.current.value = '';
   };
 
   const handleDrop = (e) => {
@@ -313,6 +323,22 @@ export default function EventFaceSearch({ eventId, showToast }) {
             </div>
           )}
 
+          {/* Mobile-only: take a selfie with the front camera */}
+          {files.length < MAX_IMAGES && (
+            <button
+              type="button"
+              className={styles.cameraBtn}
+              onClick={() => cameraInputRef.current?.click()}
+              disabled={busy}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+              </svg>
+              Take a selfie
+            </button>
+          )}
+
           {/* Action buttons */}
           {files.length > 0 && (
             <div className={styles.uploadActions}>
@@ -333,6 +359,15 @@ export default function EventFaceSearch({ eventId, showToast }) {
             multiple
             className={styles.hiddenInput}
             onChange={handleInputChange}
+          />
+
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/jpeg,image/png"
+            capture="user"
+            className={styles.hiddenInput}
+            onChange={handleCameraInputChange}
           />
         </div>
       )}

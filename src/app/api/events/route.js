@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import { resolveCoverUrls } from '@/lib/aws/coverUrls';
 
 export async function GET(request) {
@@ -13,7 +13,7 @@ export async function GET(request) {
       );
     }
 
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -88,7 +88,7 @@ export async function POST(request) {
       );
     }
 
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

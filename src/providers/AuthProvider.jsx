@@ -2,10 +2,7 @@
 
 import { createContext, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Image from 'next/image';
 import { getSupabaseBrowserClient } from '../lib/supabase/client';
-import { Spinner } from '../components/ui';
-import paksitLogo from '../assets/paksit-logo.jpg';
 
 export const AuthContext = createContext({
   user: null,
@@ -27,18 +24,17 @@ export function AuthProvider({ children }) {
 
     let mounted = true;
 
-    async function initAuth() {
-      const { data: { user }, error } = await supabase.auth.getUser();
-      if (mounted) {
-        if (error && error.name !== 'AuthSessionMissingError') {
-          console.error('Error getting user:', error);
-        }
-        setUser(user ?? null);
-        setLoading(false);
-      }
-    }
-
-    initAuth();
+    // getSession() reads from local storage / cookie — no network round-trip.
+    // Middleware already validated the JWT for the request that delivered this
+    // page, so we trust the cached session here. The previous implementation
+    // called getUser() which hit Supabase Auth and blocked the entire React
+    // tree on a network round-trip every navigation.
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      if (!mounted) return;
+      setSession(session);
+      setUser(session?.user ?? null);
+      setLoading(false);
+    });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       if (mounted) {
@@ -73,33 +69,8 @@ export function AuthProvider({ children }) {
     signOut,
   };
 
-  return (
-    <AuthContext.Provider value={value}>
-      {loading ? (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            height: '100vh',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '1.25rem',
-            backgroundColor: 'var(--color-bg)',
-          }}
-        >
-          <Image
-            src={paksitLogo}
-            alt="PaksitPhotos"
-            width={48}
-            height={48}
-            style={{ borderRadius: 'var(--radius-md)', opacity: 0.9 }}
-            priority
-          />
-          <Spinner size="md" />
-        </div>
-      ) : (
-        children
-      )}
-    </AuthContext.Provider>
-  );
+  // Render children immediately — middleware + dashboard layout already
+  // gate unauthenticated users away. Consumers (Header, Sidebar) read
+  // user?.email and tolerate `null` during the brief getSession resolution.
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

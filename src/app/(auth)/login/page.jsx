@@ -3,7 +3,6 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
-import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useToast } from '@/hooks';
 import { Input, Button } from '@/components/ui';
 import paksitLogo from '@/assets/paksit-logo.jpg';
@@ -17,7 +16,6 @@ export default function LoginPage() {
   const [formError, setFormError] = useState('');
   const router = useRouter();
   const { showToast } = useToast();
-  const supabase = getSupabaseBrowserClient();
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -31,18 +29,23 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
+      const response = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
       });
-
-      if (error) throw error;
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const msg = result?.error?.message || 'Email or password is incorrect.';
+        setFormError(msg);
+        setLoading(false);
+        return;
+      }
 
       router.push('/events');
       router.refresh();
-    } catch (error) {
-      const msg = error.message || 'Failed to sign in. Please try again.';
-      setFormError(msg);
+    } catch {
+      setFormError('Failed to sign in. Please try again.');
       setLoading(false);
     }
   };

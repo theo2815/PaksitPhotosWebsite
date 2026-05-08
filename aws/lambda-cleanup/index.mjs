@@ -11,7 +11,10 @@ const supabase = createClient(
 
 const BUCKET = process.env.S3_BUCKET_NAME;
 const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
-const RETENTION_DAYS = Math.max(1, parseInt(process.env.RETENTION_DAYS || '30', 10));
+
+// Guardrail: if more than this many events would be deleted in a single run,
+// abort. Catches misconfigurations that would otherwise nuke the database.
+const MAX_DELETES_PER_RUN = 50;
 
 /**
  * Delete all S3 objects under a given prefix (handles pagination).
@@ -59,17 +62,16 @@ async function deleteRekognitionFaces(faceIds) {
 }
 
 export async function handler() {
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - RETENTION_DAYS);
-  const cutoffISO = cutoffDate.toISOString();
+  const nowISO = new Date().toISOString();
+  console.log(`Cleanup started: deleting events with scheduled_delete_at <= ${nowISO}`);
 
-  console.log(`Cleanup started: deleting events created before ${cutoffISO} (${RETENTION_DAYS}-day retention)`);
-
-  // Find expired events
+  // Find events explicitly scheduled for deletion. NULL is excluded so events
+  // never auto-delete unless an admin explicitly opted in.
   const { data: expiredEvents, error: fetchError } = await supabase
     .from('events')
-    .select('id, name, created_at')
-    .lt('created_at', cutoffISO);
+    .select('id, name, scheduled_delete_at')
+    .lte('scheduled_delete_at', nowISO)
+    .not('scheduled_delete_at', 'is', null);
 
   if (fetchError) {
     console.error('Failed to fetch expired events:', fetchError.message);
@@ -77,16 +79,22 @@ export async function handler() {
   }
 
   if (!expiredEvents || expiredEvents.length === 0) {
-    console.log('No expired events found. Done.');
+    console.log('No events scheduled for deletion. Done.');
     return { cleaned: 0 };
   }
 
-  console.log(`Found ${expiredEvents.length} expired event(s)`);
+  console.log(`Found ${expiredEvents.length} event(s) scheduled for deletion`);
 
-  // Process all expired events in parallel so a single failure doesn't block others
+  // Guardrail: abort runs that would delete an unreasonable number of events.
+  if (expiredEvents.length > MAX_DELETES_PER_RUN) {
+    const msg = `ABORT: ${expiredEvents.length} events would be deleted, exceeding guardrail of ${MAX_DELETES_PER_RUN}`;
+    console.error(msg);
+    throw new Error(msg);
+  }
+
   const settled = await Promise.allSettled(
     expiredEvents.map(async (event) => {
-      console.log(`Cleaning event "${event.name}" (${event.id}), created ${event.created_at}`);
+      console.log(`Cleaning event "${event.name}" (${event.id})`);
 
       // 1. Collect face IDs for this event (paginated to avoid PostgREST row limit truncation)
       const faceIds = [];

@@ -1,13 +1,12 @@
-'use client';
-
-import { useAuth } from '@/hooks/useAuth';
+import { redirect } from 'next/navigation';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import { Header } from '@/components/layout';
 import styles from './layout.module.css';
 
-export default function DashboardLayout({ children }) {
-  const { user } = useAuth();
-
-  if (!user) return null;
+export default async function DashboardLayout({ children }) {
+  const supabase = await getSupabaseServerClient();
+  const user = await requireSession(supabase);
+  if (!user) redirect('/login');
 
   return (
     <div className={styles.container}>

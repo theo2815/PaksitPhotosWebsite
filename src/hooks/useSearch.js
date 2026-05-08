@@ -18,8 +18,8 @@ export function useSearch() {
     setResults(null);
     setStatus('uploading');
 
-    // Brief pause so the UI can show "uploading" state
-    await new Promise((r) => setTimeout(r, 200));
+    // Note: previously had a 200ms artificial setTimeout here to make the
+    // "uploading" → "analyzing" UI flicker visible. Removed — pure dead time.
     setStatus('analyzing');
 
     const { data, error: searchError } = await searchService.searchByFace(files, options);

@@ -256,6 +256,34 @@
   color: var(--color-primary);
 }
 
+/* Mobile-only camera capture button */
+.cameraBtn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  width: 100%;
+  margin-top: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--color-primary-muted);
+  color: var(--color-primary);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.cameraBtn:hover:not(:disabled) {
+  background: rgba(244, 164, 52, 0.22);
+}
+
+.cameraBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* Upload actions */
 .uploadActions {
   display: flex;
@@ -566,5 +594,9 @@
   .resultsBar {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .cameraBtn {
+    display: inline-flex;
   }
 }

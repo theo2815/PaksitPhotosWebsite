@@ -29,17 +29,54 @@ export async function updateSession(request) {
     }
   );
 
-  // Refresh session — this is the critical call.
-  // Do NOT remove: it keeps the auth session alive.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Public share routes are accessible without authentication.
+  // Token validation happens inside the route handlers.
+  const isPublicShare = request.nextUrl.pathname.startsWith('/share/');
+  const isPublicApi = request.nextUrl.pathname.startsWith('/api/public/');
+  if (isPublicShare || isPublicApi) {
+    return supabaseResponse;
+  }
 
   const isAuthPage =
     request.nextUrl.pathname.startsWith('/login') ||
     request.nextUrl.pathname.startsWith('/auth');
   const isApiRoute = request.nextUrl.pathname.startsWith('/api');
   const isAuthApiRoute = request.nextUrl.pathname.startsWith('/api/auth');
+
+  // /login handles its own auth state — skip the session refresh entirely
+  // so we never block on Supabase Auth here. This also dodges a known undici
+  // hang on Windows where the first POST through a cold TLS connection to
+  // Cloudflare-fronted services can stall during renegotiation.
+  if (isAuthPage) {
+    return supabaseResponse;
+  }
+
+  // Refresh session, but cap how long we wait. If Supabase Auth is unreachable,
+  // treat the request as unauthenticated rather than hanging the page.
+  // Note: @supabase/ssr's getUser() does not accept an AbortSignal, so the
+  // underlying fetch may still complete in the background. The Promise.race
+  // ensures we return promptly; the orphaned fetch eventually resolves and
+  // is GC'd. Acceptable trade-off given the 5s ceiling.
+  let user = null;
+  let timeoutId;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 5000);
+  });
+  try {
+    const result = await Promise.race([
+      supabase.auth.getUser(),
+      timeoutPromise,
+    ]);
+    user = result?.data?.user ?? null;
+  } catch (err) {
+    if (err?.message !== 'AUTH_TIMEOUT') {
+      console.warn('Middleware auth check failed:', err?.message || err);
+    } else {
+      console.warn('Middleware auth check timed out after 5s');
+    }
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   if (!user && !isAuthPage) {
     if (isApiRoute && !isAuthApiRoute) {

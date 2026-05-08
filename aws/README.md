@@ -70,26 +70,17 @@ sam deploy --guided
 
 ### 4. Attach S3 event notification to your existing bucket
 
-SAM cannot modify an S3 bucket it did not create. After the stack deploys, run the CLI command from the `S3NotificationCommand` output:
+SAM cannot modify an S3 bucket it did not create. After the stack deploys, copy the rendered command from the `S3NotificationCommand` stack output (it embeds the IndexQueueArn for you) and run it.
 
 ```bash
-aws s3api put-bucket-notification-configuration \
-  --bucket paksitphotos-uploads-prod \
-  --notification-configuration '{
-    "QueueConfigurations": [{
-      "QueueArn": "<IndexQueueArn from stack outputs>",
-      "Events": ["s3:ObjectCreated:*"],
-      "Filter": {
-        "Key": {
-          "FilterRules": [{
-            "Name": "prefix",
-            "Value": "events/"
-          }]
-        }
-      }
-    }]
-  }'
+aws cloudformation describe-stacks \
+  --stack-name PaksitPhotos \
+  --query 'Stacks[0].Outputs[?OutputKey==`S3NotificationCommand`].OutputValue' \
+  --output text \
+  | bash
 ```
+
+> **Note:** Do NOT commit `aws/s3-notification.json` to the repository — it embeds your AWS account ID. The file is gitignored. Always render the command from SAM stack outputs at deploy time.
 
 ### 5. Run the Supabase migration
 

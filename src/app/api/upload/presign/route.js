@@ -2,12 +2,12 @@ import { NextResponse } from 'next/server';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 
 export async function POST(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

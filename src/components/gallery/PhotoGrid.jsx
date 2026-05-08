@@ -1,15 +1,10 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { FixedSizeGrid } from 'react-window';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import PhotoCard from './PhotoCard';
 import { PhotoLightbox } from '@/components/gallery';
 import { Skeleton, EmptyState } from '@/components/ui';
 import styles from './PhotoGrid.module.css';
-
-const GAP = 12;
-const MIN_COL_WIDTH = 180;
-const MOBILE_MIN_COL_WIDTH = 140;
 
 export default function PhotoGrid({
   photos = [],
@@ -22,38 +17,12 @@ export default function PhotoGrid({
   totalCount,
   onLoadMore,
   hasMore = false,
-  // sentinelRef kept for backward-compat callers but unused in virtualized mode
   sentinelRef: _sentinelRef,
 }) {
   const [lightboxIndex, setLightboxIndex] = useState(null);
   const [selectedIds, setSelectedIds] = useState(new Set());
-  const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
-  const containerRef = useRef(null);
+  const sentinelRef = useRef(null);
   const loadingRef = useRef(false);
-
-  // Measure container dimensions with ResizeObserver
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
-      setContainerSize({ width, height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const { cols, colWidth, rowHeight } = useMemo(() => {
-    const { width } = containerSize;
-    if (width === 0) return { cols: 4, colWidth: 195, rowHeight: 207 };
-    const isMobile = width < 640;
-    const minW = isMobile ? MOBILE_MIN_COL_WIDTH : MIN_COL_WIDTH;
-    const cols = Math.max(2, Math.floor((width + GAP) / (minW + GAP)));
-    const colWidth = Math.floor(width / cols);
-    return { cols, colWidth, rowHeight: colWidth + GAP };
-  }, [containerSize.width]);
-
-  const rowCount = Math.ceil(photos.length / cols);
 
   const toggleSelect = useCallback((id) => {
     setSelectedIds((prev) => {
@@ -67,37 +36,27 @@ export default function PhotoGrid({
   const openLightbox = useCallback((index) => setLightboxIndex(index), []);
   const closeLightbox = useCallback(() => setLightboxIndex(null), []);
 
-  // Trigger infinite load when scrolled within half a viewport of the bottom
-  const handleScroll = useCallback(({ scrollTop }) => {
-    if (!onLoadMore || loadingRef.current || !hasMore) return;
-    const totalGridHeight = rowCount * rowHeight;
-    const viewHeight = containerSize.height;
-    if (totalGridHeight - scrollTop - viewHeight < viewHeight * 0.6) {
-      loadingRef.current = true;
-      Promise.resolve(onLoadMore()).finally(() => {
-        loadingRef.current = false;
-      });
-    }
-  }, [onLoadMore, hasMore, rowCount, rowHeight, containerSize.height]);
+  // IntersectionObserver-based infinite load: fires when the sentinel below
+  // the grid scrolls into view. Uses page scroll, not an inner container.
+  useEffect(() => {
+    if (!onLoadMore || !hasMore) return;
+    const el = sentinelRef.current;
+    if (!el) return;
 
-  // Render function passed to FixedSizeGrid — useCallback keeps it stable
-  const Cell = useCallback(({ columnIndex, rowIndex, style }) => {
-    const index = rowIndex * cols + columnIndex;
-    if (index >= photos.length) return <div style={style} />;
-    const photo = photos[index];
-    return (
-      <div style={{ ...style, padding: GAP / 2, boxSizing: 'border-box' }}>
-        <PhotoCard
-          photo={photo}
-          index={index}
-          onClick={openLightbox}
-          selected={selectable ? selectedIds.has(photo.id) : false}
-          onSelect={selectable ? toggleSelect : undefined}
-          showBadge={showBadges}
-        />
-      </div>
+    const io = new IntersectionObserver(
+      (entries) => {
+        const [entry] = entries;
+        if (!entry.isIntersecting || loadingRef.current) return;
+        loadingRef.current = true;
+        Promise.resolve(onLoadMore()).finally(() => {
+          loadingRef.current = false;
+        });
+      },
+      { rootMargin: '600px 0px' }
     );
-  }, [photos, cols, openLightbox, selectable, selectedIds, toggleSelect, showBadges]);
+    io.observe(el);
+    return () => io.disconnect();
+  }, [onLoadMore, hasMore, photos.length]);
 
   if (loading) {
     return (
@@ -125,23 +84,22 @@ export default function PhotoGrid({
 
   return (
     <>
-      {/* Fills available height; parent must have a defined height or flex layout */}
-      <div ref={containerRef} className={styles.virtualContainer}>
-        {containerSize.width > 0 && containerSize.height > 0 && (
-          <FixedSizeGrid
-            columnCount={cols}
-            columnWidth={colWidth}
-            height={containerSize.height}
-            rowCount={rowCount}
-            rowHeight={rowHeight}
-            width={containerSize.width}
-            onScroll={handleScroll}
-            overscanRowCount={3}
-          >
-            {Cell}
-          </FixedSizeGrid>
-        )}
+      <div className={styles.grid}>
+        {photos.map((photo, index) => (
+          <div key={photo.id} className={styles.gridItem}>
+            <PhotoCard
+              photo={photo}
+              index={index}
+              onClick={openLightbox}
+              selected={selectable ? selectedIds.has(photo.id) : false}
+              onSelect={selectable ? toggleSelect : undefined}
+              showBadge={showBadges}
+            />
+          </div>
+        ))}
       </div>
+
+      {hasMore && <div ref={sentinelRef} className={styles.sentinel} />}
 
       {loadingMore && (
         <div className={styles.loadingMore}>

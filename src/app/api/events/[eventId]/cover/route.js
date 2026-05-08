@@ -1,18 +1,19 @@
 import { NextResponse } from 'next/server';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import sharp from 'sharp';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import { resolveCoverUrls } from '@/lib/aws/coverUrls';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_COVER_SIZE = 30 * 1024 * 1024; // 30 MB — guard Sharp memory + libvips CVE surface
 
 // POST — get a presigned upload URL for a new cover photo
 export async function POST(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -56,7 +57,7 @@ export async function POST(request, { params }) {
 export async function PUT(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -117,6 +118,13 @@ export async function PUT(request, { params }) {
     // Generate optimized versions for dedicated cover uploads
     if (s3Key.startsWith('covers/')) {
       try {
+        // Size guard: refuse to feed oversized images to Sharp (OOM + libvips CVE surface).
+        const head = await s3.send(new HeadObjectCommand({ Bucket: S3_BUCKET, Key: s3Key }));
+        if (head.ContentLength && head.ContentLength > MAX_COVER_SIZE) {
+          console.warn(`Cover ${s3Key} too large (${head.ContentLength} bytes); skipping optimization`);
+          throw new Error('Cover too large for inline optimization');
+        }
+
         const original = await s3.send(new GetObjectCommand({ Bucket: S3_BUCKET, Key: s3Key }));
         const imgBuffer = Buffer.from(await original.Body.transformToByteArray());
 
@@ -159,7 +167,7 @@ export async function PUT(request, { params }) {
 export async function DELETE(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

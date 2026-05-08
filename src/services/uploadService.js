@@ -1,7 +1,9 @@
 import { API_ROUTES } from '@/constants/apiRoutes';
 
 const PRESIGN_BATCH_SIZE = 500;
-const REGISTER_BATCH_SIZE = 500;
+// Matches the server cap in /api/upload/complete (lowered from 500 to 200
+// when the pre-upload S3 HEAD verification was removed).
+const REGISTER_BATCH_SIZE = 200;
 // Reduced from 8 to 3 — each hash reads the full file into an ArrayBuffer.
 // With 50MB files, 8 concurrent = 400MB browser memory for hashing alone.
 const HASH_CONCURRENCY = 3;

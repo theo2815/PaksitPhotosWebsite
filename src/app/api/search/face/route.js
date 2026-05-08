@@ -1,35 +1,45 @@
 import { NextResponse } from 'next/server';
 import { SearchFacesByImageCommand } from '@aws-sdk/client-rekognition';
-import { GetObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getRekognitionClient, FACE_COLLECTION_ID } from '@/lib/aws/rekognition';
-import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getS3Client } from '@/lib/aws/s3';
+import { getCachedSignedUrl } from '@/lib/aws/urlCache';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
+import { checkRateLimits, logRateLimitDenial, getClientIp } from '@/lib/share/publicAccess';
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB — Rekognition limit
 const ALLOWED_TYPES = ['image/jpeg', 'image/png'];
 const DEFAULT_THRESHOLD = 80;
-const MAX_FACES_RETURNED = 100;
+const MIN_THRESHOLD = 50;
+const MAX_FACES_RETURNED = 30;
 const MAX_IMAGES = 5;
-
-// Server-side presigned URL cache: key = `${userId}:${s3Key}:${windowSlot}` → signed URL string
-// windowSlot = Math.floor(Date.now() / 1_800_000) gives a 30-min stable bucket.
-// Keyed by userId to prevent cross-user cache hits (defense-in-depth over RLS).
-const urlCache = new Map();
-let lastWindowSlot = 0;
 const MAX_SEARCH_RESULTS = 200;
 
 export async function POST(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
 
+    // Cost protection: cap Rekognition spend per authenticated user.
+    const ip = getClientIp(request);
+    const rl = await checkRateLimits([
+      { key: `face-admin:user:${user.id}`, limit: 30, windowMs: 60_000, label: 'per-user' },
+      { key: `face-admin:ip:${ip}`,         limit: 30, windowMs: 60_000, label: 'per-ip' },
+    ]);
+    if (!rl.ok) {
+      logRateLimitDenial('/api/search/face', rl.denied, { ip, token: user.id });
+      return NextResponse.json(
+        { error: { message: 'Too many requests. Please wait and try again.' } },
+        { status: 429, headers: { 'Retry-After': String(Math.ceil(rl.retryAfterMs / 1000)) } }
+      );
+    }
+
     const formData = await request.formData();
     const eventId = formData.get('eventId');
-    const threshold = Math.min(100, Math.max(0, parseInt(formData.get('threshold'), 10) || DEFAULT_THRESHOLD));
+    const rawThreshold = parseInt(formData.get('threshold'), 10) || DEFAULT_THRESHOLD;
+    const threshold = Math.min(100, Math.max(MIN_THRESHOLD, rawThreshold));
 
     // Support multi-image: 'photos' (multiple) or legacy 'photo' (single)
     const files = formData.getAll('photos');
@@ -183,28 +193,9 @@ export async function POST(request) {
       .sort((a, b) => b.bestSimilarity - a.bestSimilarity);
     const matchedPhotos = allMatchedPhotos.slice(0, MAX_SEARCH_RESULTS);
 
-    // Generate presigned URLs for matched photos.
-    // Uses a 30-minute in-process cache to avoid regenerating URLs for the same keys
-    // across concurrent or repeated searches (S3 signs the same URL if params are identical).
+    // Presigned URL signing is shared across routes via lib/aws/urlCache.
+    // The cache is per-Lambda-instance and rotates every 30 minutes.
     const s3 = getS3Client();
-    const windowSlot = Math.floor(Date.now() / 1_800_000); // changes every 30 min
-
-    const getCachedUrl = async (key) => {
-      // Purge stale entries when the window slot changes
-      if (windowSlot !== lastWindowSlot) {
-        urlCache.clear();
-        lastWindowSlot = windowSlot;
-      }
-      const cacheKey = `${user.id}:${key}:${windowSlot}`;
-      if (urlCache.has(cacheKey)) return urlCache.get(cacheKey);
-      const url = await getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }), { expiresIn: 3600 });
-      urlCache.set(cacheKey, url);
-      if (urlCache.size > 2000) {
-        const firstKey = urlCache.keys().next().value;
-        urlCache.delete(firstKey);
-      }
-      return url;
-    };
 
     const photosWithUrls = await Promise.all(
       matchedPhotos.map(async (photo) => {
@@ -212,9 +203,9 @@ export async function POST(request) {
         const hasDisplay = !!photo.display_url;
 
         const [url, thumbnailUrl, displayUrl] = await Promise.all([
-          getCachedUrl(photo.s3_key),
-          hasThumb ? getCachedUrl(photo.thumbnail_url) : Promise.resolve(null),
-          hasDisplay ? getCachedUrl(photo.display_url) : Promise.resolve(null),
+          getCachedSignedUrl(s3, photo.s3_key),
+          hasThumb ? getCachedSignedUrl(s3, photo.thumbnail_url) : Promise.resolve(null),
+          hasDisplay ? getCachedSignedUrl(s3, photo.display_url) : Promise.resolve(null),
         ]);
 
         return {

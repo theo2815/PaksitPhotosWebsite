@@ -4,8 +4,9 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { DeleteFacesCommand } from '@aws-sdk/client-rekognition';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
 import { getRekognitionClient, FACE_COLLECTION_ID } from '@/lib/aws/rekognition';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import { resolveCoverUrls } from '@/lib/aws/coverUrls';
+import { generateShareToken, hashPasscode } from '@/lib/share/token';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -13,7 +14,7 @@ export async function GET(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
     
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -62,7 +63,7 @@ export async function PUT(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
     
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -110,11 +111,73 @@ export async function PUT(request, { params }) {
       }
     }
 
+    // Public share fields
+    if ('is_public' in body) {
+      if (typeof body.is_public !== 'boolean') {
+        return NextResponse.json(
+          { error: { message: 'is_public must be a boolean' } },
+          { status: 400 }
+        );
+      }
+      updateData.is_public = body.is_public;
+    }
+
+    if ('share_expires_at' in body) {
+      if (body.share_expires_at === null || body.share_expires_at === '') {
+        updateData.share_expires_at = null;
+      } else if (typeof body.share_expires_at !== 'string' || isNaN(Date.parse(body.share_expires_at))) {
+        return NextResponse.json(
+          { error: { message: 'share_expires_at must be a valid ISO timestamp or null' } },
+          { status: 400 }
+        );
+      } else {
+        updateData.share_expires_at = new Date(body.share_expires_at).toISOString();
+      }
+    }
+
+    if ('scheduled_delete_at' in body) {
+      if (body.scheduled_delete_at === null || body.scheduled_delete_at === '') {
+        updateData.scheduled_delete_at = null;
+      } else if (typeof body.scheduled_delete_at !== 'string' || isNaN(Date.parse(body.scheduled_delete_at))) {
+        return NextResponse.json(
+          { error: { message: 'scheduled_delete_at must be a valid ISO timestamp or null' } },
+          { status: 400 }
+        );
+      } else {
+        updateData.scheduled_delete_at = new Date(body.scheduled_delete_at).toISOString();
+      }
+    }
+
+    if ('passcode' in body) {
+      if (body.passcode === null || body.passcode === '') {
+        updateData.share_passcode_hash = null;
+      } else if (typeof body.passcode !== 'string' || body.passcode.length < 8 || body.passcode.length > 128) {
+        return NextResponse.json(
+          { error: { message: 'Passcode must be between 8 and 128 characters' } },
+          { status: 400 }
+        );
+      } else {
+        updateData.share_passcode_hash = await hashPasscode(body.passcode);
+      }
+    }
+
     if (Object.keys(updateData).length === 0) {
       return NextResponse.json(
         { error: { message: 'No valid fields to update' } },
         { status: 400 }
       );
+    }
+
+    // Auto-generate share_token on first publish if absent.
+    if (updateData.is_public === true) {
+      const { data: current } = await supabase
+        .from('events')
+        .select('share_token')
+        .eq('id', eventId)
+        .single();
+      if (current && !current.share_token) {
+        updateData.share_token = generateShareToken();
+      }
     }
 
     const { data, error } = await supabase
@@ -140,7 +203,7 @@ export async function DELETE(request, { params }) {
   try {
     const supabase = await getSupabaseServerClient();
     
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }

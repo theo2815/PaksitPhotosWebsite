@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
+
+const MAX_FILES = 200;
 
 export async function POST(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -14,6 +16,13 @@ export async function POST(request) {
     if (!eventId || !Array.isArray(files) || files.length === 0) {
       return NextResponse.json(
         { error: { message: 'eventId and files array are required' } },
+        { status: 400 }
+      );
+    }
+
+    if (files.length > MAX_FILES) {
+      return NextResponse.json(
+        { error: { message: `Maximum ${MAX_FILES} files per batch` } },
         { status: 400 }
       );
     }
@@ -29,6 +38,11 @@ export async function POST(request) {
       }
     }
 
+    // We deliberately do NOT HEAD each S3 key here. The FaceIndexer Lambda
+    // (S3 ObjectCreated → SQS) is the source of truth for processing — rows
+    // that never receive an upload stay in 'pending' state and are GC'd by
+    // the daily cleanup Lambda. MAX_FILES is capped to 200 to bound the
+    // worst-case fabricated-row blast radius for this trade-off.
     const rows = files.map((file) => ({
       event_id: eventId,
       s3_key: file.s3Key,
@@ -56,7 +70,7 @@ export async function POST(request) {
       message: 'Photos queued for processing',
     });
   } catch (error) {
-    console.error('Upload complete error:', error);
+    console.error('Upload complete error:', error.message || error);
     return NextResponse.json(
       { error: { message: 'Failed to register photos' } },
       { status: 500 }

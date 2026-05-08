@@ -16,6 +16,8 @@ export default function PhotoLightbox({
   onClose,
   totalCount,
   onLoadMore,
+  presignUrl = '/api/photos/download/presign',
+  enableDisplayGen = true,
 }) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
   const [zoomIndex, setZoomIndex] = useState(0);
@@ -29,6 +31,9 @@ export default function PhotoLightbox({
   const preloadedRef = useRef(new Set());
   const displayGenRef = useRef(new Set()); // track photos we've already requested display gen for
   const [showDownloadModal, setShowDownloadModal] = useState(false);
+  // Locally generated displayUrls indexed by photo.id. Replaces the old pattern
+  // that mutated `photo.displayUrl` directly (mutating parent-owned props).
+  const [displayUrlMap, setDisplayUrlMap] = useState(new Map());
 
   useEffect(() => setMounted(true), []);
 
@@ -48,9 +53,10 @@ export default function PhotoLightbox({
 
   // Lazily generate display image for photos that don't have one yet
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !enableDisplayGen) return;
     const photo = photos[currentIndex];
-    if (!photo || photo.displayUrl || !photo.id) return;
+    if (!photo || !photo.id) return;
+    if (photo.displayUrl || displayUrlMap.has(photo.id)) return;
     if (displayGenRef.current.has(photo.id)) return;
     displayGenRef.current.add(photo.id);
 
@@ -64,9 +70,12 @@ export default function PhotoLightbox({
       .then((r) => r.ok ? r.json() : null)
       .then((data) => {
         if (data?.displayUrl) {
-          // Mutate the photo object so the preloader picks up the new URL
-          photo.displayUrl = data.displayUrl;
-          // Trigger a re-render by resetting fullLoaded
+          // Store locally — never mutate the parent-owned photos array.
+          setDisplayUrlMap((m) => {
+            const next = new Map(m);
+            next.set(photo.id, data.displayUrl);
+            return next;
+          });
           setFullLoaded(false);
         }
       })
@@ -75,7 +84,7 @@ export default function PhotoLightbox({
       });
 
     return () => controller.abort();
-  }, [isOpen, currentIndex, photos]);
+  }, [isOpen, currentIndex, photos, enableDisplayGen, displayUrlMap]);
 
   // Preload adjacent display-quality images so next/prev feels instant
   useEffect(() => {
@@ -84,14 +93,15 @@ export default function PhotoLightbox({
       const idx = currentIndex + offset;
       if (idx < 0 || idx >= photos.length || idx === currentIndex) continue;
       const p = photos[idx];
-      const preloadUrl = p?.displayUrl || p?.url;
+      const preloadUrl =
+        (p?.id && displayUrlMap.get(p.id)) || p?.displayUrl || p?.url;
       if (preloadUrl && !preloadedRef.current.has(preloadUrl)) {
         preloadedRef.current.add(preloadUrl);
         const img = new Image();
         img.src = preloadUrl;
       }
     }
-  }, [currentIndex, isOpen, photos]);
+  }, [currentIndex, isOpen, photos, displayUrlMap]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -163,7 +173,7 @@ export default function PhotoLightbox({
     try {
       const body = { keys: [photo.s3_key] };
       if (label) body.label = label;
-      const resp = await fetch('/api/photos/download/presign', {
+      const resp = await fetch(presignUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -180,7 +190,7 @@ export default function PhotoLightbox({
     } catch {
       if (photo.url) window.open(photo.url, '_blank');
     }
-  }, [photos, currentIndex]);
+  }, [photos, currentIndex, presignUrl]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -242,6 +252,7 @@ export default function PhotoLightbox({
   if (!photo) return null;
 
   const displayTotal = totalCount || photos.length;
+  const localDisplayUrl = (photo.id && displayUrlMap.get(photo.id)) || photo.displayUrl;
 
   return createPortal(
     <div className={styles.overlay} onClick={handleOverlayClick}>
@@ -308,7 +319,7 @@ export default function PhotoLightbox({
         <img
           ref={imgRef}
           key={`img-${photo.id || currentIndex}`}
-          src={fullLoaded ? (photo.displayUrl || photo.url) : (photo.thumbnailUrl || photo.displayUrl || photo.url)}
+          src={fullLoaded ? (localDisplayUrl || photo.url) : (photo.thumbnailUrl || localDisplayUrl || photo.url)}
           alt={`Photo ${currentIndex + 1}`}
           className={styles.image}
           draggable={false}
@@ -319,7 +330,7 @@ export default function PhotoLightbox({
         {photo.thumbnailUrl && !fullLoaded && (
           <img
             key={`preload-${photo.id || currentIndex}`}
-            src={photo.displayUrl || photo.url}
+            src={localDisplayUrl || photo.url}
             alt=""
             className={styles.preloader}
             onLoad={() => setFullLoaded(true)}

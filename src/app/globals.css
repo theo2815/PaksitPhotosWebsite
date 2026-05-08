@@ -136,14 +136,26 @@ body {
   line-height: var(--leading-normal);
   color: var(--color-text);
   background-color: var(--color-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+  position: relative;
+}
+
+/* Sunset accent gradients live on a fixed pseudo-element so they don't
+   trigger viewport-wide repaints on every scroll frame the way
+   `background-attachment: fixed` does. The pseudo-element is GPU-composited
+   and isolated from scroll. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
   background-image:
     radial-gradient(ellipse 80% 60% at 15% 85%, rgba(244, 164, 52, 0.06) 0%, transparent 60%),
     radial-gradient(ellipse 70% 50% at 85% 20%, rgba(60, 131, 246, 0.06) 0%, transparent 60%),
     radial-gradient(ellipse 90% 70% at 50% 50%, rgba(244, 164, 52, 0.03) 0%, transparent 70%);
-  background-attachment: fixed;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  min-height: 100vh;
 }
 
 img,

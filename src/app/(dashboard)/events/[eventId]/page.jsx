@@ -2,55 +2,20 @@
 
 import { useState, useEffect, useCallback, useRef, use } from 'react';
 import { useRouter } from 'next/navigation';
+import Image from 'next/image';
 import { eventService } from '@/services/eventService';
 import { API_ROUTES } from '@/constants/apiRoutes';
 import { useToast } from '@/hooks/useToast';
-import { useInfiniteScroll } from '@/hooks/useInfiniteScroll';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
-import { Button, Skeleton, EmptyState, Modal, ConfirmDialog } from '@/components/ui';
-import { EventForm } from '@/components/events';
-import { PhotoLightbox } from '@/components/gallery';
+import { Button, Skeleton, Modal, ConfirmDialog } from '@/components/ui';
+import { EventForm, SharePanel } from '@/components/events';
+import { PhotoGrid } from '@/components/gallery';
 import EventFaceSearch from '@/components/search/EventFaceSearch';
 import { formatDate } from '@/lib/utils/formatters';
 import styles from './page.module.css';
 
 const PHOTOS_PER_PAGE = 50;
 const ACCEPTED_COVER_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
-
-function PhotoThumbnail({ photo, event, index, onOpen }) {
-  const [loaded, setLoaded] = useState(false);
-
-  return (
-    <div
-      className={styles.photoItem}
-      onClick={() => onOpen(index)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && onOpen(index)}
-      aria-label={`View photo ${index + 1}`}
-    >
-      {!loaded && (
-        <Skeleton
-          height="100%"
-          className={styles.photoSkeleton}
-        />
-      )}
-      <img
-        src={photo.thumbnailUrl || photo.url}
-        alt={`Photo from ${event.name}`}
-        className={`${styles.photoImage} ${loaded ? styles.photoImageLoaded : ''}`}
-        loading="lazy"
-        onLoad={() => setLoaded(true)}
-      />
-      {photo.processing_status === 'pending' && (
-        <span className={`${styles.photoBadge} ${styles.badgePending}`}>Processing</span>
-      )}
-      {photo.processing_status === 'failed' && (
-        <span className={`${styles.photoBadge} ${styles.badgeFailed}`}>Failed</span>
-      )}
-    </div>
-  );
-}
 
 function CoverBanner({ event, onCoverChange, showToast }) {
   const [uploading, setUploading] = useState(false);
@@ -111,9 +76,13 @@ function CoverBanner({ event, onCoverChange, showToast }) {
   return (
     <div className={`${styles.coverBanner} ${hasCover ? '' : styles.coverBannerEmpty}`}>
       {hasCover && (
-        <img
+        <Image
           src={event.cover_url}
           alt={`Cover for ${event.name}`}
+          fill
+          sizes="(max-width: 1280px) 100vw, 1280px"
+          priority
+          unoptimized
           className={styles.coverImage}
           draggable={false}
         />
@@ -212,17 +181,27 @@ export default function EventDetailPage({ params }) {
   const [photosLoading, setPhotosLoading] = useState(true);
   const [photosLoadingMore, setPhotosLoadingMore] = useState(false);
   const [photosHasMore, setPhotosHasMore] = useState(true);
-  const [photosTotalCount, setPhotosTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [lightboxIndex, setLightboxIndex] = useState(null);
 
-  const photosPageRef = useRef(1);
+  // cursorRef holds the opaque pagination cursor returned by /api/photos.
+  // null on first page; updated to nextCursor on each fetch.
+  const cursorRef = useRef(null);
   const fetchingMoreRef = useRef(false);
   const abortRef = useRef(null);
+  // Realtime arrives as bare DB rows (no presigned URLs) and at high volume
+  // during bulk uploads. We accumulate stale IDs and batch-refetch every
+  // ~1.5s via /api/photos?ids=... so the grid always has proper URLs and
+  // mounts/re-renders are coalesced — eliminating per-message flicker.
+  const staleIdsRef = useRef(new Set());
+  const refreshTimerRef = useRef(null);
+
+  // event.photo_count (maintained server-side by increment_photo_count) is
+  // the authoritative total. Local realtime INSERTs increment it optimistically.
+  const photosTotalCount = event?.photo_count || 0;
 
   useEffect(() => {
     return () => abortRef.current?.abort();
@@ -243,19 +222,17 @@ export default function EventDetailPage({ params }) {
 
   const fetchPhotos = useCallback(async () => {
     setPhotosLoading(true);
-    photosPageRef.current = 1;
+    cursorRef.current = null;
     try {
       const response = await fetch(
-        `${API_ROUTES.PHOTOS}?eventId=${eventId}&page=1&limit=${PHOTOS_PER_PAGE}`,
+        `${API_ROUTES.PHOTOS}?eventId=${eventId}&limit=${PHOTOS_PER_PAGE}`,
         { signal: abortRef.current?.signal }
       );
       const result = await response.json();
       if (response.ok) {
         setPhotos(result.data || []);
-        setPhotosTotalCount(result.pagination?.total || 0);
-        setPhotosHasMore(
-          result.pagination ? result.pagination.page < result.pagination.totalPages : false
-        );
+        cursorRef.current = result.pagination?.nextCursor ?? null;
+        setPhotosHasMore(!!result.pagination?.hasMore);
       }
     } catch (err) {
       if (err.name !== 'AbortError') console.error('Failed to fetch photos:', err);
@@ -264,27 +241,28 @@ export default function EventDetailPage({ params }) {
   }, [eventId]);
 
   const fetchMorePhotos = useCallback(async () => {
-    if (fetchingMoreRef.current) return;
+    if (fetchingMoreRef.current || !cursorRef.current) return;
     fetchingMoreRef.current = true;
     setPhotosLoadingMore(true);
 
-    const nextPage = photosPageRef.current + 1;
     try {
-      const response = await fetch(
-        `${API_ROUTES.PHOTOS}?eventId=${eventId}&page=${nextPage}&limit=${PHOTOS_PER_PAGE}`,
-        { signal: abortRef.current?.signal }
-      );
+      const params = new URLSearchParams({
+        eventId,
+        limit: String(PHOTOS_PER_PAGE),
+        cursor: cursorRef.current,
+      });
+      const response = await fetch(`${API_ROUTES.PHOTOS}?${params}`, {
+        signal: abortRef.current?.signal,
+      });
       const result = await response.json();
       if (response.ok && result.data?.length > 0) {
-        photosPageRef.current = nextPage;
+        cursorRef.current = result.pagination?.nextCursor ?? null;
         setPhotos((prev) => {
           const existingIds = new Set(prev.map((p) => p.id));
           const newPhotos = result.data.filter((p) => !existingIds.has(p.id));
           return [...prev, ...newPhotos];
         });
-        setPhotosHasMore(
-          result.pagination ? result.pagination.page < result.pagination.totalPages : false
-        );
+        setPhotosHasMore(!!result.pagination?.hasMore);
       } else {
         setPhotosHasMore(false);
       }
@@ -295,12 +273,6 @@ export default function EventDetailPage({ params }) {
     setPhotosLoadingMore(false);
   }, [eventId]);
 
-  const sentinelRef = useInfiniteScroll({
-    onLoadMore: fetchMorePhotos,
-    hasMore: photosHasMore,
-    loading: photosLoadingMore,
-  });
-
   useEffect(() => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -308,6 +280,49 @@ export default function EventDetailPage({ params }) {
     fetchEvent();
     fetchPhotos();
   }, [fetchEvent, fetchPhotos]);
+
+  // Debounced batch refresh: drains staleIdsRef and fetches those rows from
+  // /api/photos?ids=... so we get full presigned URLs. Merges in place by id.
+  // IDs not currently in the visible photos array are skipped — they belong to
+  // photos on later pages and will surface naturally when the user scrolls
+  // (otherwise we'd insert them at the wrong sort position).
+  const flushStaleIds = useCallback(async () => {
+    refreshTimerRef.current = null;
+    const ids = Array.from(staleIdsRef.current);
+    staleIdsRef.current.clear();
+    if (ids.length === 0) return;
+
+    try {
+      // /api/photos caps ids at 50 per call. Chunk if needed.
+      const chunks = [];
+      for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+
+      const results = await Promise.all(
+        chunks.map(async (chunk) => {
+          const params = new URLSearchParams({
+            eventId,
+            ids: chunk.join(','),
+          });
+          const res = await fetch(`${API_ROUTES.PHOTOS}?${params}`);
+          if (!res.ok) return [];
+          const json = await res.json();
+          return json.data || [];
+        })
+      );
+      const fetched = results.flat();
+      if (fetched.length === 0) return;
+
+      const byId = new Map(fetched.map((p) => [p.id, p]));
+      setPhotos((prev) => prev.map((p) => byId.get(p.id) ?? p));
+    } catch (err) {
+      console.error('Failed to refresh updated photos:', err);
+    }
+  }, [eventId]);
+
+  const scheduleStaleRefresh = useCallback(() => {
+    if (refreshTimerRef.current) return;
+    refreshTimerRef.current = setTimeout(flushStaleIds, 1500);
+  }, [flushStaleIds]);
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
@@ -322,18 +337,8 @@ export default function EventDetailPage({ params }) {
           filter: `event_id=eq.${eventId}`,
         },
         (payload) => {
-          setPhotos((prev) =>
-            prev.map((p) =>
-              p.id === payload.new.id
-                ? {
-                    ...p,
-                    processing_status: payload.new.processing_status,
-                    face_count: payload.new.face_count,
-                    thumbnail_url: payload.new.thumbnail_url,
-                  }
-                : p
-            )
-          );
+          staleIdsRef.current.add(payload.new.id);
+          scheduleStaleRefresh();
         }
       )
       .on(
@@ -345,17 +350,25 @@ export default function EventDetailPage({ params }) {
           filter: `event_id=eq.${eventId}`,
         },
         (payload) => {
-          setPhotos((prev) => {
-            if (prev.some((p) => p.id === payload.new.id)) return prev;
-            return [...prev, payload.new];
-          });
-          setPhotosTotalCount((prev) => prev + 1);
+          staleIdsRef.current.add(payload.new.id);
+          scheduleStaleRefresh();
+          // Optimistically bump the event's photo_count; the next fetchEvent
+          // will reconcile if the server-side counter drifts.
+          setEvent((prev) =>
+            prev ? { ...prev, photo_count: (prev.photo_count || 0) + 1 } : prev
+          );
         }
       )
       .subscribe();
 
-    return () => supabase.removeChannel(channel);
-  }, [eventId]);
+    return () => {
+      supabase.removeChannel(channel);
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, [eventId, scheduleStaleRefresh]);
 
   const handleEditSubmit = async (formData) => {
     setIsSubmitting(true);
@@ -490,6 +503,12 @@ export default function EventDetailPage({ params }) {
         </Button>
       </div>
 
+      <SharePanel
+        event={event}
+        onChange={(updated) => setEvent((prev) => ({ ...prev, ...updated }))}
+        showToast={showToast}
+      />
+
       {(() => {
         const pendingCount = photos.filter(
           (p) => p.processing_status === 'pending' || p.processing_status === 'processing'
@@ -518,56 +537,23 @@ export default function EventDetailPage({ params }) {
         );
       })()}
 
-      {photosLoading ? (
-        <div className={styles.photoGrid}>
-          {[1, 2, 3, 4, 5, 6].map((i) => (
-            <Skeleton key={i} height="0" style={{ aspectRatio: '1', borderRadius: 'var(--radius-md)' }} />
-          ))}
-        </div>
-      ) : photos.length > 0 ? (
-        <>
-          <p className={styles.photoHeader}>
-            {photosTotalCount} photo{photosTotalCount !== 1 ? 's' : ''}
-          </p>
-          <div className={styles.photoGrid}>
-            {photos.map((photo, index) => (
-              <PhotoThumbnail
-                key={photo.id}
-                photo={photo}
-                event={event}
-                index={index}
-                onOpen={setLightboxIndex}
-              />
-            ))}
-          </div>
-
-          <div ref={sentinelRef} className={styles.scrollSentinel}>
-            {photosLoadingMore && (
-              <div className={styles.skeletonGrid}>
-                {[1, 2, 3, 4, 5, 6].map((i) => (
-                  <Skeleton key={i} height="0" style={{ aspectRatio: '1', borderRadius: 'var(--radius-md)' }} />
-                ))}
-              </div>
-            )}
-          </div>
-        </>
-      ) : (
-        <div className={styles.emptyGallery}>
-          <EmptyState
-            icon={
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-              </svg>
-            }
-            title="No photos yet"
-            description="Upload photos to this event to see them displayed here."
-            action={{
-              label: 'Upload Photos',
-              onClick: () => router.push(`/upload?event=${event.id}`),
-            }}
-          />
-        </div>
+      {!photosLoading && photos.length > 0 && (
+        <p className={styles.photoHeader}>
+          {photosTotalCount} photo{photosTotalCount !== 1 ? 's' : ''}
+        </p>
       )}
+
+      <PhotoGrid
+        photos={photos}
+        loading={photosLoading}
+        loadingMore={photosLoadingMore}
+        hasMore={photosHasMore}
+        totalCount={photosTotalCount}
+        onLoadMore={fetchMorePhotos}
+        showBadges
+        emptyTitle="No photos yet"
+        emptyDescription="Upload photos to this event to see them displayed here."
+      />
 
       <Modal
         isOpen={isEditOpen}
@@ -589,15 +575,6 @@ export default function EventDetailPage({ params }) {
         title="Delete Event"
         message={`Are you sure you want to delete "${event.name}"? This action cannot be undone and will delete all associated photos.`}
         loading={isSubmitting}
-      />
-
-      <PhotoLightbox
-        photos={photos}
-        initialIndex={lightboxIndex ?? 0}
-        isOpen={lightboxIndex !== null}
-        onClose={() => setLightboxIndex(null)}
-        totalCount={photosTotalCount}
-        onLoadMore={fetchMorePhotos}
       />
     </div>
   );

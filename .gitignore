@@ -24,6 +24,9 @@ Thumbs.db
 # Vercel
 .vercel
 
+# Claude Code local settings
+.claude/
+
 # SAM deploy params (contains secrets)
 aws/deploy-params.json
 aws/deploy-params.yaml

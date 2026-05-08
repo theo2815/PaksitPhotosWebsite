@@ -1,37 +1,14 @@
 import { NextResponse } from 'next/server';
-import { GetObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getS3Client } from '@/lib/aws/s3';
+import { getCachedSignedUrl } from '@/lib/aws/urlCache';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// 30-minute presigned URL cache: avoids regenerating identical URLs on every page request.
-// windowSlot = Math.floor(Date.now() / 1_800_000) changes every 30 min.
-const urlCache = new Map();
-let lastWindowSlot = 0;
-
-async function getCachedUrl(s3, key, windowSlot) {
-  // Purge stale entries when the window slot changes
-  if (windowSlot !== lastWindowSlot) {
-    urlCache.clear();
-    lastWindowSlot = windowSlot;
-  }
-  const cacheKey = `${key}:${windowSlot}`;
-  if (urlCache.has(cacheKey)) return urlCache.get(cacheKey);
-  const url = await getSignedUrl(s3, new GetObjectCommand({ Bucket: S3_BUCKET, Key: key }), { expiresIn: 3600 });
-  urlCache.set(cacheKey, url);
-  if (urlCache.size > 5000) {
-    const firstKey = urlCache.keys().next().value;
-    urlCache.delete(firstKey);
-  }
-  return url;
-}
 
 export async function GET(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -44,6 +21,23 @@ export async function GET(request) {
     const cursorParam = searchParams.get('cursor');
     // page kept for backward compat when cursor is absent
     const page = Math.max(1, parseInt(searchParams.get('page'), 10) || 1);
+    // ids = comma-separated UUIDs; used by realtime debounced refresh to fetch
+    // a specific batch of photos with fresh presigned URLs.
+    const idsParam = searchParams.get('ids');
+    let ids = null;
+    if (idsParam) {
+      ids = idsParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => UUID_REGEX.test(s))
+        .slice(0, 50);
+      if (ids.length === 0) {
+        return NextResponse.json(
+          { error: { message: 'No valid IDs provided' } },
+          { status: 400 }
+        );
+      }
+    }
 
     if (!eventId || !UUID_REGEX.test(eventId)) {
       return NextResponse.json(
@@ -52,19 +46,26 @@ export async function GET(request) {
       );
     }
 
+    // Total photo count is read from events.photo_count (maintained by the
+    // increment_photo_count RPC), so we never run the expensive count: 'exact'
+    // here. count: 'exact' on a 20K-row event added ~200ms on every page load.
     let query = supabase
       .from('photos')
-      .select('*', { count: cursorParam ? 'none' : 'exact' }) // skip count on cursor pages (expensive)
+      .select('*', { count: 'none' })
       .eq('event_id', eventId)
       .order('created_at', { ascending: true })
-      .order('id', { ascending: true })
-      .limit(limit);
+      .order('id', { ascending: true });
 
     if (status) {
       query = query.eq('processing_status', status);
     }
 
-    if (cursorParam) {
+    if (ids) {
+      // ID-batch mode: bypass pagination, return matching rows for this event only.
+      // event_id filter above prevents cross-event ID leakage.
+      query = query.in('id', ids);
+    } else if (cursorParam) {
+      query = query.limit(limit);
       // Cursor-based: skip OFFSET, use keyset filtering for O(1) page access
       try {
         const { created_at, id } = JSON.parse(
@@ -89,31 +90,31 @@ export async function GET(request) {
       }
     } else {
       // Offset fallback for first page and backward compat
+      query = query.limit(limit);
       const offset = (page - 1) * limit;
       query = query.range(offset, offset + limit - 1);
     }
 
-    const { data: photos, error, count } = await query;
+    const { data: photos, error } = await query;
 
     if (error) throw error;
 
-    // Build next cursor from last item
+    // Build next cursor from last item (only meaningful in paginated mode)
     const lastPhoto = photos?.at(-1);
-    const nextCursor = lastPhoto && photos.length === limit
+    const nextCursor = !ids && lastPhoto && photos.length === limit
       ? Buffer.from(JSON.stringify({ created_at: lastPhoto.created_at, id: lastPhoto.id })).toString('base64url')
       : null;
 
     const s3 = getS3Client();
-    const windowSlot = Math.floor(Date.now() / 1_800_000);
     const photosWithUrls = await Promise.all(
       photos.map(async (photo) => {
         const hasThumb = !!photo.thumbnail_url;
         const hasDisplay = !!photo.display_url;
 
         const [url, thumbnailUrl, displayUrl] = await Promise.all([
-          getCachedUrl(s3, photo.s3_key, windowSlot),
-          hasThumb ? getCachedUrl(s3, photo.thumbnail_url, windowSlot) : Promise.resolve(null),
-          hasDisplay ? getCachedUrl(s3, photo.display_url, windowSlot) : Promise.resolve(null),
+          getCachedSignedUrl(s3, photo.s3_key),
+          hasThumb ? getCachedSignedUrl(s3, photo.thumbnail_url) : Promise.resolve(null),
+          hasDisplay ? getCachedSignedUrl(s3, photo.display_url) : Promise.resolve(null),
         ]);
 
         return {
@@ -130,9 +131,9 @@ export async function GET(request) {
       pagination: {
         page,
         limit,
-        total: count,                          // null on cursor pages (omit for performance)
-        totalPages: count != null ? Math.ceil(count / limit) : null,
-        nextCursor,                            // null when no more pages
+        // total/totalPages intentionally omitted — clients should read
+        // events.photo_count for the authoritative total.
+        nextCursor,
         hasMore: nextCursor !== null,
       },
     });

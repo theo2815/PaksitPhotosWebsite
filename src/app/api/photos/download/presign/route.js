@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { getS3Client, S3_BUCKET } from '@/lib/aws/s3';
-import { getSupabaseServerClient, requireAuth } from '@/lib/supabase/server';
+import { getSupabaseServerClient, requireSession } from '@/lib/supabase/server';
 import { buildPhotoFilename } from '@/lib/utils/filenameUtils';
 
 const MAX_KEYS = 500; // presign limit per request
@@ -11,7 +11,7 @@ const URL_EXPIRY = 600; // 10 minutes
 export async function POST(request) {
   try {
     const supabase = await getSupabaseServerClient();
-    const user = await requireAuth(supabase);
+    const user = await requireSession(supabase);
     if (!user) {
       return NextResponse.json({ error: { message: 'Unauthorized' } }, { status: 401 });
     }
@@ -51,6 +51,24 @@ export async function POST(request) {
 
     if (ownershipError || !ownedEvents || ownedEvents.length !== eventIds.length) {
       return NextResponse.json({ error: { message: 'Forbidden' } }, { status: 403 });
+    }
+
+    // Defense-in-depth: verify each requested key actually corresponds to a
+    // photo row in this event. Prevents enumerating arbitrary objects under
+    // the events/<id>/ prefix (e.g., orphaned files Lambda hasn't cleaned up).
+    const ownedEventIds = ownedEvents.map((e) => e.id);
+    const { data: validPhotos, error: photosErr } = await supabase
+      .from('photos')
+      .select('s3_key')
+      .in('event_id', ownedEventIds)
+      .in('s3_key', keys);
+    if (photosErr) throw photosErr;
+    const validSet = new Set((validPhotos || []).map((p) => p.s3_key));
+    if (validSet.size !== keys.length) {
+      return NextResponse.json(
+        { error: { message: 'One or more keys are invalid for this event' } },
+        { status: 403 }
+      );
     }
 
     // Build a lookup map so we can resolve event metadata per key in O(1)

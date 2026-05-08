@@ -59,24 +59,4 @@ export const photoService = {
     }
   },
 
-  downloadPhoto: async (s3Key, filename) => {
-    try {
-      const response = await fetch(
-        `${API_ROUTES.PHOTO_DOWNLOAD}?key=${encodeURIComponent(s3Key)}`
-      );
-      if (!response.ok) throw new Error('Download failed');
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = filename || s3Key.split('/').pop() || 'photo.jpg';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
-      return { error: null };
-    } catch (error) {
-      return { error };
-    }
-  },
 };
