@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { useState, useRef, useCallback, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEvents } from '@/hooks/useEvents';
 import { useToast } from '@/hooks/useToast';
@@ -31,39 +31,54 @@ export default function UploadPage() {
   const eventParam = searchParams.get('event');
   const isEventLocked = Boolean(eventParam);
 
-  const [selectedEventId, setSelectedEventId] = useState(eventParam || '');
+  // selectedEventId is derived: when an `event` URL param is present it
+  // wins (locked-event mode), otherwise the dropdown selection drives it.
+  // Storing only the dropdown choice avoids the "sync prop into state"
+  // anti-pattern (and the React 19 set-state-in-effect lint rule).
+  const [manualEventId, setManualEventId] = useState('');
+  const selectedEventId = eventParam || manualEventId;
+
   const [files, setFiles] = useState([]);
   const [fileProgress, setFileProgress] = useState({});
   const [fileStatuses, setFileStatuses] = useState({});
   const [uploadState, setUploadState] = useState(UPLOAD_STATES.IDLE);
   const [duplicateNames, setDuplicateNames] = useState([]);
   const [hashProgress, setHashProgress] = useState({ done: 0, total: 0 });
-  const [checkDuplicates, setCheckDuplicates] = useState(false);
 
   const abortControllerRef = useRef(null);
-
-  useEffect(() => {
-    if (eventParam) setSelectedEventId(eventParam);
-  }, [eventParam]);
 
   const selectedEvent = useMemo(
     () => events.find((e) => e.id === selectedEventId),
     [events, selectedEventId]
   );
 
-  // Default duplicate-check ON when the event already has photos (top-up
-  // upload — overlap likely), OFF for a fresh event (overlap impossible).
-  // Re-runs only when the selected event changes, so manual toggles persist
-  // until the user switches events.
-  useEffect(() => {
-    if (selectedEvent) {
-      setCheckDuplicates((selectedEvent.photo_count || 0) > 0);
-    }
-  }, [selectedEvent?.id, selectedEvent?.photo_count]);
-
+  // Dedupe newly added files against the existing queue using
+  // (name, size, lastModified) — covers the common case of dragging the
+  // same selection in twice. Content-level dedup (same bytes, different
+  // mtime) happens later in uploadService after hashing.
   const handleFiles = useCallback((newFiles) => {
-    setFiles((prev) => [...prev, ...newFiles]);
-  }, []);
+    setFiles((prev) => {
+      const seen = new Set(prev.map((f) => `${f.name}|${f.size}|${f.lastModified}`));
+      const accepted = [];
+      let droppedCount = 0;
+      for (const f of newFiles) {
+        const key = `${f.name}|${f.size}|${f.lastModified}`;
+        if (seen.has(key)) {
+          droppedCount++;
+          continue;
+        }
+        seen.add(key);
+        accepted.push(f);
+      }
+      if (droppedCount > 0) {
+        showToast({
+          type: 'info',
+          message: `${droppedCount} duplicate file${droppedCount === 1 ? '' : 's'} already in your selection — skipped.`,
+        });
+      }
+      return [...prev, ...accepted];
+    });
+  }, [showToast]);
 
   const removeFile = useCallback((index) => {
     setFiles((prev) => prev.filter((_, i) => i !== index));
@@ -88,36 +103,43 @@ export default function UploadPage() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Skip the HASHING state entirely when duplicate checking is off — uploads start immediately
-    setUploadState(checkDuplicates ? UPLOAD_STATES.HASHING : UPLOAD_STATES.UPLOADING);
+    setUploadState(UPLOAD_STATES.HASHING);
     setFileProgress({});
     setFileStatuses({});
     setDuplicateNames([]);
-    if (checkDuplicates) setHashProgress({ done: 0, total: files.length });
+    setHashProgress({ done: 0, total: files.length });
+
+    const markFileDuplicate = (name) => {
+      const idx = files.findIndex((f, i) => f.name === name && fileStatuses[i] !== 'duplicate');
+      if (idx !== -1) {
+        setFileStatuses((prev) => ({ ...prev, [idx]: 'duplicate' }));
+        setFileProgress((prev) => ({ ...prev, [idx]: 1 }));
+      }
+    };
 
     try {
       const { uploaded, failed, duplicates } = await uploadBatch(selectedEventId, files, {
         concurrency: 20,
-        checkDuplicates,
         signal: controller.signal,
-        onHashProgress: checkDuplicates
-          ? (done, total) => {
-              setHashProgress({ done, total });
-              if (done === total) setUploadState(UPLOAD_STATES.UPLOADING);
-            }
-          : undefined,
+        onHashProgress: (done, total) => {
+          setHashProgress({ done, total });
+          if (done === total) setUploadState(UPLOAD_STATES.UPLOADING);
+        },
         onDuplicatesFound: (names) => {
-          setDuplicateNames(names);
-          // Mark duplicates in file statuses
-          names.forEach((name) => {
-            const idx = files.findIndex((f) => f.name === name);
-            if (idx !== -1) {
-              setFileStatuses((prev) => ({ ...prev, [idx]: 'duplicate' }));
-              setFileProgress((prev) => ({ ...prev, [idx]: 1 }));
-            }
-          });
+          setDuplicateNames((prev) => [...prev, ...names]);
+          names.forEach(markFileDuplicate);
+        },
+        onDuplicatesInBatch: (names) => {
+          setDuplicateNames((prev) => [...prev, ...names]);
+          names.forEach(markFileDuplicate);
         },
         onFileProgress: (idx, progress) => {
+          // Pipelined uploadBatch starts PUTs as soon as the first chunk is
+          // hashed + presigned + registered, so we may receive PUT progress
+          // before all hashing finishes. Flip out of HASHING the moment any
+          // file shows progress; the hashing banner stays visible separately
+          // until all hashes are done (see hashProgress check below).
+          setUploadState((prev) => (prev === UPLOAD_STATES.HASHING ? UPLOAD_STATES.UPLOADING : prev));
           setFileProgress((prev) => ({ ...prev, [idx]: progress }));
         },
         onFileComplete: (idx) => {
@@ -203,7 +225,7 @@ export default function UploadPage() {
             <select
               className={styles.select}
               value={selectedEventId}
-              onChange={(e) => setSelectedEventId(e.target.value)}
+              onChange={(e) => setManualEventId(e.target.value)}
               disabled={uploadState === UPLOAD_STATES.UPLOADING || uploadState === UPLOAD_STATES.HASHING || eventsLoading}
             >
               <option value="">
@@ -227,36 +249,17 @@ export default function UploadPage() {
       {selectedEventId && (
         <div className={styles.uploadArea}>
           {uploadState === UPLOAD_STATES.IDLE && (
-            <>
-              <DropZone
-                onFiles={handleFiles}
-                accept="image/*"
-                multiple
-                maxSize={25 * 1024 * 1024}
-                disabled={!selectedEventId}
-              />
-              {files.length > 0 && (
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, fontSize: 14, color: 'var(--text-secondary, #6b7280)', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={checkDuplicates}
-                    onChange={(e) => setCheckDuplicates(e.target.checked)}
-                    style={{ width: 16, height: 16, cursor: 'pointer', marginTop: 2, flexShrink: 0 }}
-                  />
-                  <span>
-                    Check for duplicates before upload
-                    <span style={{ display: 'block', fontSize: 12, marginTop: 2 }}>
-                      {(selectedEvent?.photo_count || 0) > 0
-                        ? `Recommended — this event already has ${selectedEvent.photo_count} photo${selectedEvent.photo_count !== 1 ? 's' : ''}. Adds a hashing step before upload but skips files already uploaded.`
-                        : 'Off by default for new events. Enable only if you might re-upload the same files; adds a hashing step before upload.'}
-                    </span>
-                  </span>
-                </label>
-              )}
-            </>
+            <DropZone
+              onFiles={handleFiles}
+              accept="image/*"
+              multiple
+              maxSize={25 * 1024 * 1024}
+              disabled={!selectedEventId}
+            />
           )}
 
-          {uploadState === UPLOAD_STATES.HASHING && (
+          {(uploadState === UPLOAD_STATES.HASHING ||
+            (uploadState === UPLOAD_STATES.UPLOADING && hashProgress.done < hashProgress.total)) && (
             <div className={styles.hashingBanner}>
               <div className={styles.hashingIcon}>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
