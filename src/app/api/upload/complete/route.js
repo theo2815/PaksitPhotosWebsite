@@ -51,10 +51,53 @@ export async function POST(request) {
       ...(file.hash ? { file_hash: file.hash } : {}),
     }));
 
-    // ignoreDuplicates: skip rows whose s3_key already exists (unique index)
+    // Dedupe within the batch. Two unique indexes exist on `photos`:
+    //   - idx_photos_s3_key       UNIQUE(s3_key)
+    //   - idx_photos_event_hash   UNIQUE(event_id, file_hash) WHERE hash IS NOT NULL
+    // The upsert below targets s3_key only, so a same-batch (event_id,file_hash)
+    // collision (e.g. user added the same file twice) would raise 23505 and
+    // roll back the entire batch. Collapse those before sending.
+    const seenKeys = new Set();
+    const seenHashes = new Set();
+    const dedupedRows = [];
+    for (const row of rows) {
+      if (seenKeys.has(row.s3_key)) continue;
+      if (row.file_hash && seenHashes.has(row.file_hash)) continue;
+      seenKeys.add(row.s3_key);
+      if (row.file_hash) seenHashes.add(row.file_hash);
+      dedupedRows.push(row);
+    }
+
+    // Pre-filter against existing DB hashes. Closes the race window where
+    // parallel /complete batches in the same upload session both pass
+    // /presign's dedup check before either has committed.
+    const hashes = dedupedRows.map((r) => r.file_hash).filter(Boolean);
+    let existingHashes = new Set();
+    if (hashes.length > 0) {
+      const { data: existing } = await supabase
+        .from('photos')
+        .select('file_hash')
+        .eq('event_id', eventId)
+        .in('file_hash', hashes);
+      existingHashes = new Set((existing || []).map((r) => r.file_hash));
+    }
+    const finalRows = dedupedRows.filter(
+      (r) => !r.file_hash || !existingHashes.has(r.file_hash)
+    );
+
+    if (finalRows.length === 0) {
+      return NextResponse.json({
+        inserted: 0,
+        total: files.length,
+        message: 'All photos were duplicates',
+      });
+    }
+
+    // ignoreDuplicates: skip rows whose s3_key already exists (unique index).
+    // Still useful as a safety net for SQS at-least-once Lambda retries.
     const { data: inserted, error: insertError } = await supabase
       .from('photos')
-      .upsert(rows, { onConflict: 's3_key', ignoreDuplicates: true })
+      .upsert(finalRows, { onConflict: 's3_key', ignoreDuplicates: true })
       .select('id');
 
     if (insertError) throw insertError;
