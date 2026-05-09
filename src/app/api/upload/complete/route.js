@@ -27,12 +27,20 @@ export async function POST(request) {
       );
     }
 
-    // Validate every s3Key matches the expected prefix and has no path traversal
+    // Validate every s3Key matches the expected prefix and has no path traversal,
+    // and that file_hash is a valid SHA-256 hex digest. The (event_id, file_hash)
+    // partial UNIQUE index relies on the hash being present and well-formed.
     const expectedPrefix = `events/${eventId}/`;
     for (const file of files) {
       if (!file.s3Key || !file.s3Key.startsWith(expectedPrefix) || file.s3Key.includes('..')) {
         return NextResponse.json(
           { error: { message: 'Invalid s3Key' } },
+          { status: 400 }
+        );
+      }
+      if (typeof file.hash !== 'string' || !/^[a-f0-9]{64}$/.test(file.hash)) {
+        return NextResponse.json(
+          { error: { message: 'Invalid or missing file hash' } },
           { status: 400 }
         );
       }
@@ -48,7 +56,7 @@ export async function POST(request) {
       s3_key: file.s3Key,
       processing_status: 'pending',
       face_count: 0,
-      ...(file.hash ? { file_hash: file.hash } : {}),
+      file_hash: file.hash,
     }));
 
     // Dedupe within the batch. Two unique indexes exist on `photos`:
@@ -62,28 +70,23 @@ export async function POST(request) {
     const dedupedRows = [];
     for (const row of rows) {
       if (seenKeys.has(row.s3_key)) continue;
-      if (row.file_hash && seenHashes.has(row.file_hash)) continue;
+      if (seenHashes.has(row.file_hash)) continue;
       seenKeys.add(row.s3_key);
-      if (row.file_hash) seenHashes.add(row.file_hash);
+      seenHashes.add(row.file_hash);
       dedupedRows.push(row);
     }
 
     // Pre-filter against existing DB hashes. Closes the race window where
     // parallel /complete batches in the same upload session both pass
     // /presign's dedup check before either has committed.
-    const hashes = dedupedRows.map((r) => r.file_hash).filter(Boolean);
-    let existingHashes = new Set();
-    if (hashes.length > 0) {
-      const { data: existing } = await supabase
-        .from('photos')
-        .select('file_hash')
-        .eq('event_id', eventId)
-        .in('file_hash', hashes);
-      existingHashes = new Set((existing || []).map((r) => r.file_hash));
-    }
-    const finalRows = dedupedRows.filter(
-      (r) => !r.file_hash || !existingHashes.has(r.file_hash)
-    );
+    const hashes = dedupedRows.map((r) => r.file_hash);
+    const { data: existing } = await supabase
+      .from('photos')
+      .select('file_hash')
+      .eq('event_id', eventId)
+      .in('file_hash', hashes);
+    const existingHashes = new Set((existing || []).map((r) => r.file_hash));
+    const finalRows = dedupedRows.filter((r) => !existingHashes.has(r.file_hash));
 
     if (finalRows.length === 0) {
       return NextResponse.json({

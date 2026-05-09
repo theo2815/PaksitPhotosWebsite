@@ -301,11 +301,19 @@ Resources:
           REKOGNITION_COLLECTION_ID: !Ref RekognitionCollectionId
           S3_BUCKET_NAME: !Ref S3BucketName
       Events:
-        DailySchedule:
+        DailyEventCleanup:
           Type: Schedule
           Properties:
             Schedule: rate(1 day)
+            Input: '{"action":"events"}'
             Description: Daily cleanup of events with scheduled_delete_at <= now
+            Enabled: true
+        HourlyOrphanCleanup:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+            Input: '{"action":"orphans"}'
+            Description: Hourly cleanup of orphan photo rows (pending + no S3 + >24h old)
             Enabled: true
 
 # ---------------------------------------------------------------------------

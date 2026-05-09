@@ -58,23 +58,37 @@ do {
 } while (token);
 console.log(`  ${s3Map.size} objects listed`);
 
-// 2. Fetch all photos rows for this event (paginated; Supabase caps at 1000).
+// 2. Fetch all photos rows for this event using keyset pagination on
+//    (created_at, id) — matches idx_photos_event_created_cursor so each
+//    page is O(log n + PAGE) regardless of depth. OFFSET-based pagination
+//    via .range() hit the Supabase 8s statement_timeout at depth ~80k.
 console.log('\nFetching photos rows...');
 const dbRows = [];
-const PAGE = 1000;
-let from = 0;
+const PAGE = 500;
+let lastCreatedAt = null;
+let lastId = null;
 while (true) {
-  const { data, error } = await supabase
+  let q = supabase
     .from('photos')
     .select('id, s3_key, created_at, processing_status')
     .eq('event_id', eventId)
     .order('created_at', { ascending: true })
-    .range(from, from + PAGE - 1);
+    .order('id', { ascending: true })
+    .limit(PAGE);
+  if (lastCreatedAt !== null) {
+    q = q.or(
+      `created_at.gt."${lastCreatedAt}",and(created_at.eq."${lastCreatedAt}",id.gt.${lastId})`
+    );
+  }
+  const { data, error } = await q;
   if (error) { console.error(error); process.exit(1); }
   if (!data || data.length === 0) break;
   dbRows.push(...data);
+  const last = data[data.length - 1];
+  lastCreatedAt = last.created_at;
+  lastId = last.id;
+  process.stdout.write(`  ${dbRows.length} rows fetched\r`);
   if (data.length < PAGE) break;
-  from += PAGE;
 }
 console.log(`  ${dbRows.length} DB rows`);
 
@@ -115,10 +129,12 @@ for (const [etag, group] of etagGroups) {
 }
 
 // 5. Bulk-fetch Rekognition face_ids for to-delete photos.
+//    Batch is 100 IDs per .in() call: each UUID + URL encoding is ~40 chars,
+//    so 100 stays well under PostgREST's 16KB header limit. 500 overflowed.
 console.log('\nLooking up Rekognition face_ids for duplicates...');
 const photoIds = toDelete.map((d) => d.photoId);
 const faceMap = new Map();
-const FM_PAGE = 500;
+const FM_PAGE = 100;
 for (let i = 0; i < photoIds.length; i += FM_PAGE) {
   const slice = photoIds.slice(i, i + FM_PAGE);
   const { data, error } = await supabase
@@ -130,7 +146,11 @@ for (let i = 0; i < photoIds.length; i += FM_PAGE) {
     if (!faceMap.has(fm.photo_id)) faceMap.set(fm.photo_id, []);
     faceMap.get(fm.photo_id).push(fm.face_id);
   }
+  if ((i / FM_PAGE) % 50 === 0) {
+    process.stdout.write(`  ${Math.min(i + FM_PAGE, photoIds.length)}/${photoIds.length} photos checked\r`);
+  }
 }
+console.log(`  ${photoIds.length}/${photoIds.length} photos checked`);
 let totalFaces = 0;
 for (const d of toDelete) {
   d.faceIds = faceMap.get(d.photoId) || [];

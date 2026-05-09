@@ -40,3 +40,8 @@ aws/samconfig.toml
 
 # S3 notification config (contains AWS account ID)
 aws/s3-notification.json
+
+# Runtime output from dedupe/orphan-cleanup scripts (contains photo UUIDs + S3 keys)
+duplicates-*.json
+orphans-*.json
+*.progress.json

@@ -48,6 +48,19 @@ export async function POST(request) {
       );
     }
 
+    // SHA-256 hash is mandatory: hex is exactly 64 lowercase chars. Lets
+    // both this route and the (event_id, file_hash) UNIQUE index always
+    // catch byte-identical duplicates.
+    const fileMissingHash = files.find(
+      (f) => typeof f.hash !== 'string' || !/^[a-f0-9]{64}$/.test(f.hash)
+    );
+    if (fileMissingHash) {
+      return NextResponse.json(
+        { error: { message: `File "${fileMissingHash.name}" is missing a content hash. Refresh and try again.` } },
+        { status: 400 }
+      );
+    }
+
     const { data: event, error: eventError } = await supabase
       .from('events')
       .select('id')
@@ -63,20 +76,17 @@ export async function POST(request) {
 
     const s3 = getS3Client();
 
-    // Collect hashes for duplicate check (only if client provided them)
-    const hashes = files.map((f) => f.hash).filter(Boolean);
+    // Hash is mandatory (validated above); always check for existing dupes
+    // in this event so the client can show "X already uploaded, skipped."
+    const hashes = files.map((f) => f.hash);
     let existingHashes = new Set();
-
-    if (hashes.length > 0) {
-      const { data: dupes } = await supabase
-        .from('photos')
-        .select('file_hash')
-        .eq('event_id', eventId)
-        .in('file_hash', hashes);
-
-      if (dupes) {
-        existingHashes = new Set(dupes.map((d) => d.file_hash));
-      }
+    const { data: dupes } = await supabase
+      .from('photos')
+      .select('file_hash')
+      .eq('event_id', eventId)
+      .in('file_hash', hashes);
+    if (dupes) {
+      existingHashes = new Set(dupes.map((d) => d.file_hash));
     }
 
     const urls = [];
@@ -86,8 +96,7 @@ export async function POST(request) {
       files.map(async (file) => {
         const { name, type, hash } = file;
 
-        // If hash was provided and already exists in this event, flag as duplicate
-        if (hash && existingHashes.has(hash)) {
+        if (existingHashes.has(hash)) {
           duplicates.push({ filename: name, hash });
           return;
         }
@@ -110,7 +119,7 @@ export async function POST(request) {
           s3Key,
           uploadUrl,
           contentType: type,
-          hash: hash || null,
+          hash,
         });
       })
     );

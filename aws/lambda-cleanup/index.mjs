@@ -1,4 +1,4 @@
-import { S3Client, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { S3Client, ListObjectsV2Command, DeleteObjectsCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { RekognitionClient, DeleteFacesCommand } from '@aws-sdk/client-rekognition';
 import { createClient } from '@supabase/supabase-js';
 
@@ -15,6 +15,10 @@ const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
 // Guardrail: if more than this many events would be deleted in a single run,
 // abort. Catches misconfigurations that would otherwise nuke the database.
 const MAX_DELETES_PER_RUN = 50;
+
+// Guardrail for the orphan path. A normal hourly run touches at most a few
+// hundred rows; anything in 5-figure range is a sign of a bug or backfill.
+const MAX_ORPHANS_PER_RUN = 50000;
 
 /**
  * Delete all S3 objects under a given prefix (handles pagination).
@@ -61,7 +65,25 @@ async function deleteRekognitionFaces(faceIds) {
   return deleted;
 }
 
-export async function handler() {
+/**
+ * Single Lambda, two scheduled actions, dispatched by `event.action`:
+ *   - "events"  (daily)  — original behavior: delete whole events scheduled
+ *                           for deletion via events.scheduled_delete_at.
+ *   - "orphans" (hourly) — delete photos rows with no S3 backing that are
+ *                           older than 24h and never reached the lambda.
+ *
+ * Defaults to "events" if no action provided (back-compat for any manual
+ * invocations that still send {} or omit the field).
+ */
+export async function handler(event = {}) {
+  const action = event?.action || 'events';
+  if (action === 'orphans') {
+    return await cleanupOrphans();
+  }
+  return await cleanupEvents();
+}
+
+async function cleanupEvents() {
   const nowISO = new Date().toISOString();
   console.log(`Cleanup started: deleting events with scheduled_delete_at <= ${nowISO}`);
 
@@ -152,5 +174,108 @@ export async function handler() {
   };
 
   console.log('Cleanup complete:', JSON.stringify(summary));
+  return summary;
+}
+
+/**
+ * Delete photos rows that look like failed uploads:
+ *   processing_status = 'pending' AND thumbnail_url IS NULL AND face_count = 0
+ *   AND created_at < now() - 24h
+ *   AND a HeadObject on the s3_key returns 404
+ *
+ * The status/thumbnail/face_count combo is "Lambda has never processed this
+ * row." 24h is well past the 30-min presigned PUT TTL so we won't race an
+ * in-flight upload. The HeadObject is defense-in-depth in case the row was
+ * processed but the thumbnail step failed.
+ */
+async function cleanupOrphans() {
+  const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  console.log(`Orphan cleanup started: scanning rows older than ${cutoff}`);
+
+  const { data: candidates, error: fetchError } = await supabase
+    .from('photos')
+    .select('id, s3_key, event_id')
+    .eq('processing_status', 'pending')
+    .is('thumbnail_url', null)
+    .eq('face_count', 0)
+    .lt('created_at', cutoff);
+
+  if (fetchError) {
+    console.error('Failed to fetch orphan candidates:', fetchError.message);
+    throw fetchError;
+  }
+  if (!candidates || candidates.length === 0) {
+    console.log('No orphan candidates. Done.');
+    return { cleaned: 0 };
+  }
+
+  console.log(`Verifying ${candidates.length} candidates against S3...`);
+
+  // HeadObject in parallel with bounded concurrency. NoSuchKey -> orphan.
+  const HEAD_CONCURRENCY = 25;
+  const confirmed = [];
+  let cursor = 0;
+  async function headWorker() {
+    while (cursor < candidates.length) {
+      const i = cursor++;
+      const row = candidates[i];
+      try {
+        await s3.send(new HeadObjectCommand({ Bucket: BUCKET, Key: row.s3_key }));
+      } catch (err) {
+        if (err.name === 'NotFound' || err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) {
+          confirmed.push(row);
+        } else {
+          console.warn(`  HeadObject error for ${row.s3_key}: ${err.name}`);
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: HEAD_CONCURRENCY }, () => headWorker()));
+
+  if (confirmed.length === 0) {
+    console.log('All candidates have S3 backing after all. Nothing to delete.');
+    return { cleaned: 0 };
+  }
+
+  if (confirmed.length > MAX_ORPHANS_PER_RUN) {
+    const msg = `ABORT: ${confirmed.length} orphans would be deleted, exceeding guardrail of ${MAX_ORPHANS_PER_RUN}`;
+    console.error(msg);
+    throw new Error(msg);
+  }
+
+  console.log(`Deleting ${confirmed.length} confirmed orphan rows...`);
+
+  // PostgREST .in() URLs overflow the 16KB header limit at ~500 UUIDs;
+  // 100 keeps us well under.
+  const DB_BATCH = 100;
+  const photoIds = confirmed.map((r) => r.id);
+  for (let i = 0; i < photoIds.length; i += DB_BATCH) {
+    const batch = photoIds.slice(i, i + DB_BATCH);
+    const { error } = await supabase.from('photos').delete().in('id', batch);
+    if (error) {
+      console.error(`  DB delete failed at offset ${i}:`, error.message);
+      throw error;
+    }
+  }
+
+  // Recompute photo_count for each affected event from the live row count.
+  const affectedEventIds = [...new Set(confirmed.map((r) => r.event_id))];
+  for (const eventId of affectedEventIds) {
+    const { count } = await supabase
+      .from('photos')
+      .select('id', { count: 'exact', head: true })
+      .eq('event_id', eventId);
+    const { error: updErr } = await supabase
+      .from('events')
+      .update({ photo_count: count ?? 0 })
+      .eq('id', eventId);
+    if (updErr) console.warn(`  photo_count update failed for ${eventId}: ${updErr.message}`);
+  }
+
+  const summary = {
+    cleaned: confirmed.length,
+    affectedEvents: affectedEventIds.length,
+  };
+  console.log('Orphan cleanup complete:', JSON.stringify(summary));
   return summary;
 }
