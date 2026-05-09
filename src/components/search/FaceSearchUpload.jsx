@@ -18,9 +18,13 @@ export default function FaceSearchUpload({ onSearch, searching = false, status, 
 
   const busy = searching || disabled;
 
-  // Revoke all Object URLs on unmount to prevent memory leaks
+  // Revoke all Object URLs on unmount to prevent memory leaks. The ref
+  // mirrors the latest `files` value so the unmount cleanup can read it
+  // without retaining stale data via closure.
   const filesRef = useRef(files);
-  filesRef.current = files;
+  useEffect(() => {
+    filesRef.current = files;
+  });
   useEffect(() => {
     return () => {
       filesRef.current.forEach((f) => URL.revokeObjectURL(f.preview));

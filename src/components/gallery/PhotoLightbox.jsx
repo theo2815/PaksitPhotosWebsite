@@ -27,7 +27,6 @@ export default function PhotoLightbox({
   // pan stored in ref — updated via direct DOM transform to avoid 120 re-renders/sec on drag
   const panRef = useRef({ x: 0, y: 0 });
   const imgRef = useRef(null);
-  const [mounted, setMounted] = useState(false);
   const preloadedRef = useRef(new Set());
   const displayGenRef = useRef(new Set()); // track photos we've already requested display gen for
   const [showDownloadModal, setShowDownloadModal] = useState(false);
@@ -35,20 +34,34 @@ export default function PhotoLightbox({
   // that mutated `photo.displayUrl` directly (mutating parent-owned props).
   const [displayUrlMap, setDisplayUrlMap] = useState(new Map());
 
-  useEffect(() => setMounted(true), []);
-
-  useEffect(() => {
+  // Render-time reset when the lightbox opens or jumps to a different photo
+  // from outside. setState during render is the React 19 "store-prev-prop-in-state"
+  // pattern; it's the recommended way to react to prop changes without
+  // putting setState calls in an effect body.
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  const [prevInitialIndex, setPrevInitialIndex] = useState(initialIndex);
+  if (prevIsOpen !== isOpen || prevInitialIndex !== initialIndex) {
+    setPrevIsOpen(isOpen);
+    setPrevInitialIndex(initialIndex);
     if (isOpen) {
       setCurrentIndex(initialIndex);
       setFullLoaded(false);
     }
-  }, [isOpen, initialIndex]);
+  }
+
+  // Render-time reset when the user navigates to the next/prev photo.
+  // The DOM/ref side-effects move to a separate useEffect below — those
+  // can't go in render and aren't setState, so they don't trigger the rule.
+  const [prevCurrentIndex, setPrevCurrentIndex] = useState(currentIndex);
+  if (prevCurrentIndex !== currentIndex) {
+    setPrevCurrentIndex(currentIndex);
+    setZoomIndex(0);
+    setFullLoaded(false);
+  }
 
   useEffect(() => {
-    setZoomIndex(0);
     panRef.current = { x: 0, y: 0 };
     if (imgRef.current) imgRef.current.style.transform = 'scale(1) translate(0px, 0px)';
-    setFullLoaded(false);
   }, [currentIndex]);
 
   // Lazily generate display image for photos that don't have one yet
@@ -246,7 +259,10 @@ export default function PhotoLightbox({
     if (e.target === e.currentTarget) onClose();
   }, [onClose, showDownloadModal]);
 
-  if (!mounted || !isOpen || photos.length === 0) return null;
+  // Guard portal rendering against SSR (document is undefined on server). The
+  // previous mount-state pattern was redundant with `isOpen` (which is false
+  // on server) plus this typeof check.
+  if (typeof document === 'undefined' || !isOpen || photos.length === 0) return null;
 
   const photo = photos[currentIndex];
   if (!photo) return null;

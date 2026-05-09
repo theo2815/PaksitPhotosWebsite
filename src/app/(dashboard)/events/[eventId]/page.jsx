@@ -192,6 +192,19 @@ export default function EventDetailPage({ params }) {
   const cursorRef = useRef(null);
   const fetchingMoreRef = useRef(false);
   const abortRef = useRef(null);
+
+  // Render-time reset of loading flags when the user navigates to a different
+  // event. Uses useState (not useRef) for the prev-prop tracker — React 19's
+  // react-hooks/refs rule forbids ref access during render, while
+  // setState during render is the explicitly-recommended pattern for
+  // prop-driven resets. Initial state is already true, so the first mount is
+  // a no-op; this only fires on subsequent eventId changes.
+  const [prevEventId, setPrevEventId] = useState(eventId);
+  if (prevEventId !== eventId) {
+    setPrevEventId(eventId);
+    setLoading(true);
+    setPhotosLoading(true);
+  }
   // Realtime arrives as bare DB rows (no presigned URLs) and at high volume
   // during bulk uploads. We accumulate stale IDs and batch-refetch every
   // ~1.5s via /api/photos?ids=... so the grid always has proper URLs and
@@ -208,7 +221,6 @@ export default function EventDetailPage({ params }) {
   }, []);
 
   const fetchEvent = useCallback(async () => {
-    setLoading(true);
     const { data, error } = await eventService.getEvent(eventId, { signal: abortRef.current?.signal });
     if (error) {
       if (error.name === 'AbortError') return;
@@ -221,7 +233,6 @@ export default function EventDetailPage({ params }) {
   }, [eventId, router, showToast]);
 
   const fetchPhotos = useCallback(async () => {
-    setPhotosLoading(true);
     cursorRef.current = null;
     try {
       const response = await fetch(

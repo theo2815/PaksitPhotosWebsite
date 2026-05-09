@@ -36,12 +36,19 @@ export default function PublicSharePage({ params }) {
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryTotal, setGalleryTotal] = useState(null);
   const [galleryError, setGalleryError] = useState(null);
-  const [galleryInitialized, setGalleryInitialized] = useState(false);
 
   const resultsSectionRef = useRef(null);
+  // Tracks whether we've kicked off the initial gallery load. A ref (not
+  // state) because nothing renders based on it — it only gates the trigger
+  // in loadEvent / handlePasscodeSubmit.
+  const galleryInitializedRef = useRef(false);
+  // Forwards the latest loadGallery to loadEvent without putting it in
+  // loadEvent's dep array (loadGallery's identity changes whenever
+  // galleryCursor updates, which would otherwise re-fire the loadEvent
+  // effect on every gallery page).
+  const loadGalleryRef = useRef(null);
 
   const loadEvent = useCallback(async () => {
-    setLoading(true);
     const { data, error } = await publicShareService.getEvent(token);
     setLoading(false);
     if (error) {
@@ -50,9 +57,20 @@ export default function PublicSharePage({ params }) {
     }
     setEventInfo(data);
     setNeedsPasscode(!!data.needsPasscode);
+    if (!data.needsPasscode && !galleryInitializedRef.current) {
+      galleryInitializedRef.current = true;
+      loadGalleryRef.current?.();
+    }
   }, [token]);
 
   useEffect(() => {
+    // loadEvent is a one-shot async kickoff: every internal setState happens
+    // after the network await, so the cascading-render concern the rule is
+    // designed to catch doesn't apply. The rule's static analysis traces
+    // into the function regardless of awaits and produces a false positive
+    // here. (The same pattern in events/[eventId]/page.jsx passes the rule —
+    // small differences in the call graph trip it inconsistently.)
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadEvent();
   }, [loadEvent]);
 
@@ -68,6 +86,10 @@ export default function PublicSharePage({ params }) {
     }
     setPasscode('');
     setNeedsPasscode(false);
+    if (!galleryInitializedRef.current) {
+      galleryInitializedRef.current = true;
+      loadGalleryRef.current?.();
+    }
   };
 
   const handleSearch = useCallback(async (files) => {
@@ -118,11 +140,12 @@ export default function PublicSharePage({ params }) {
     if (!append && pagination?.total != null) setGalleryTotal(pagination.total);
   }, [token, galleryCursor]);
 
+  // Keep loadGalleryRef pointed at the current loadGallery. loadEvent reads
+  // it via the ref instead of taking loadGallery as a dep, so loadEvent's
+  // identity stays stable across pagination updates.
   useEffect(() => {
-    if (!eventInfo || needsPasscode || galleryInitialized) return;
-    setGalleryInitialized(true);
-    loadGallery();
-  }, [eventInfo, needsPasscode, galleryInitialized, loadGallery]);
+    loadGalleryRef.current = loadGallery;
+  });
 
   useEffect(() => {
     if (results && resultsSectionRef.current) {

@@ -9,9 +9,14 @@ export function useInfiniteScroll({ onLoadMore, hasMore, loading, rootMargin = '
   const observerRef = useRef(null);
   const nodeRef = useRef(null);
 
-  callbackRef.current = onLoadMore;
-  hasMoreRef.current = hasMore;
-  loadingRef.current = loading;
+  // Keep refs pointed at the latest values so the IntersectionObserver
+  // callback (created once below) always reads fresh data without
+  // re-creating the observer on every render.
+  useEffect(() => {
+    callbackRef.current = onLoadMore;
+    hasMoreRef.current = hasMore;
+    loadingRef.current = loading;
+  });
 
   useEffect(() => {
     observerRef.current = new IntersectionObserver(

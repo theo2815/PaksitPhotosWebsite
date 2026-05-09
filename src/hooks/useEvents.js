@@ -18,11 +18,32 @@ export function useEvents({ searchTerm = '' } = {}) {
   const pageRef = useRef(1);
   const searchRef = useRef(searchTerm);
   const mountedRef = useRef(true);
-  const initialLoadDone = useRef(false);
   const loadingMoreRef = useRef(false);
-  searchRef.current = searchTerm;
 
   const abortRef = useRef(null);
+
+  // useState (not useRef) for prev-prop tracking: React 19's react-hooks/refs
+  // rule forbids ref access during render, while setState during render is
+  // the recommended pattern for prop-driven resets.
+  const [prevSearchTerm, setPrevSearchTerm] = useState(searchTerm);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+
+  // Keep searchRef pointed at the latest search term for fetchMore to read
+  // without growing its dependency array (it would otherwise reset pagination
+  // on every keystroke).
+  useEffect(() => {
+    searchRef.current = searchTerm;
+  });
+
+  if (prevSearchTerm !== searchTerm) {
+    setPrevSearchTerm(searchTerm);
+    if (hasLoadedOnce) {
+      setSearching(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+  }
 
   useEffect(() => {
     mountedRef.current = true;
@@ -33,13 +54,6 @@ export function useEvents({ searchTerm = '' } = {}) {
   }, []);
 
   const fetchEvents = useCallback(async (term) => {
-    const isSearch = initialLoadDone.current;
-    if (isSearch) {
-      setSearching(true);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
     pageRef.current = 1;
 
     abortRef.current?.abort();
@@ -64,7 +78,7 @@ export function useEvents({ searchTerm = '' } = {}) {
       setTotalCount(pagination?.total || 0);
       setHasMore(pagination ? pagination.page < pagination.totalPages : false);
     }
-    initialLoadDone.current = true;
+    setHasLoadedOnce(true);
     setLoading(false);
     setSearching(false);
   }, [showToast]);
@@ -99,7 +113,14 @@ export function useEvents({ searchTerm = '' } = {}) {
   }, [hasMore, showToast]);
 
   useEffect(() => {
+    // fetchEvents has no setState before its first await — every state
+    // update happens after the network response, which is async to this
+    // effect body. The rule's static analysis produces a false positive
+    // because it traces into the useCallback'd function regardless of awaits.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchEvents(searchTerm);
+  // fetchEvents identity changes only with showToast — including it would
+  // re-fire the search on every toast.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchTerm]);
 
