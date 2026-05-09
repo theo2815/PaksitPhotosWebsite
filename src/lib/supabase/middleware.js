@@ -51,16 +51,15 @@ export async function updateSession(request) {
     return supabaseResponse;
   }
 
-  // Refresh session, but cap how long we wait. If Supabase Auth is unreachable,
-  // treat the request as unauthenticated rather than hanging the page.
-  // Note: @supabase/ssr's getUser() does not accept an AbortSignal, so the
-  // underlying fetch may still complete in the background. The Promise.race
-  // ensures we return promptly; the orphaned fetch eventually resolves and
-  // is GC'd. Acceptable trade-off given the 5s ceiling.
+  // Refresh session, but cap how long we wait. If Supabase Auth is unreachable
+  // we fall back to trusting the existing auth cookie rather than redirecting.
+  // The previous behavior of hard-redirecting on any failure caused
+  // user-visible "auto-logouts" whenever Auth had a transient blip.
   let user = null;
+  let authCheckFailed = false;
   let timeoutId;
   const timeoutPromise = new Promise((_, reject) => {
-    timeoutId = setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 5000);
+    timeoutId = setTimeout(() => reject(new Error('AUTH_TIMEOUT')), 3000);
   });
   try {
     const result = await Promise.race([
@@ -69,13 +68,28 @@ export async function updateSession(request) {
     ]);
     user = result?.data?.user ?? null;
   } catch (err) {
+    authCheckFailed = true;
     if (err?.message !== 'AUTH_TIMEOUT') {
       console.warn('Middleware auth check failed:', err?.message || err);
     } else {
-      console.warn('Middleware auth check timed out after 5s');
+      console.warn('Middleware auth check timed out after 3s');
     }
   } finally {
     clearTimeout(timeoutId);
+  }
+
+  // Transient verification failure but a session cookie is still present:
+  // trust the cookie and let the request through. The dashboard layout and
+  // route handlers run requireSession() which will catch a genuinely missing
+  // session. We only forcibly redirect when verification *succeeded* and the
+  // user is null (true logout) or no session cookie exists at all.
+  if (!user && authCheckFailed) {
+    const hasAuthCookie = request.cookies
+      .getAll()
+      .some((c) => c.name.startsWith('sb-') && c.name.includes('auth-token'));
+    if (hasAuthCookie) {
+      return supabaseResponse;
+    }
   }
 
   if (!user && !isAuthPage) {

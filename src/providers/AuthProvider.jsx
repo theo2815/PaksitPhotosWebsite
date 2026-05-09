@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useEffect, useState } from 'react';
+import { createContext, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getSupabaseBrowserClient } from '../lib/supabase/client';
 
@@ -16,6 +16,11 @@ export function AuthProvider({ children }) {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const router = useRouter();
+  // Tracks whether the most recent SIGNED_OUT was triggered by an explicit
+  // user action (clicking Logout) vs a passive event from the SDK such as a
+  // failed background refresh_token rotation. Without this distinction the
+  // SDK was redirecting users to /login on transient network blips.
+  const explicitSignOutRef = useRef(false);
 
   const supabase = typeof window !== 'undefined' ? getSupabaseBrowserClient() : null;
 
@@ -43,7 +48,8 @@ export function AuthProvider({ children }) {
         setLoading(false);
       }
 
-      if (_event === 'SIGNED_OUT') {
+      if (_event === 'SIGNED_OUT' && explicitSignOutRef.current) {
+        explicitSignOutRef.current = false;
         router.push('/login');
       }
     });
@@ -56,6 +62,7 @@ export function AuthProvider({ children }) {
 
   const signOut = async () => {
     if (!supabase) return;
+    explicitSignOutRef.current = true;
     setUser(null);
     setSession(null);
     setLoading(true);
