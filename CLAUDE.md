@@ -6,6 +6,57 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 PaksitPhotos is an internal admin tool for marathon event photo management with AI-powered face search. The core flow: admins create events → upload 10k–20k photos → AWS Lambda indexes faces → users upload a reference photo → Rekognition finds matching photos → download results.
 
+## Knowledge Base — READ FIRST EVERY SESSION
+
+**Mandatory.** Before doing any work in this repo, read the project's "second brain" Obsidian vault:
+
+```
+C:\Users\Theo Cedric Chan\Documents\Obsidian Vault\PaksitPhotosWebsite
+```
+
+1. **Always start with `HOME.md`** — it's the navigation map. Decide which folders to load based on the task at hand.
+2. **Then read `meta/agent-guide.md`** — explains read-order, verification rules, and when to update the vault.
+3. Pull only the specific notes you need from the folders below; do not read the entire vault.
+
+### Folder map (what's where)
+
+- `01-architecture/` — system overview, data flow, tech stack, glossary
+- `02-features/` — one note per shippable feature (upload-pipeline, face-search, share-album, batch-download, event-lifecycle, auth-and-sessions)
+- `03-data/` — schema reference, migrations log, RLS + grants
+- `04-infra/` — AWS overview, lambda-faceindexer, lambda-cleanup, env-vars, deployment
+- `05-api-reference/` — admin routes, public-share routes, auth routes
+- `06-runbooks/` — copy/paste operational playbooks (reprocess, backfill, DLQ, share rotation, manual cleanup)
+- `07-decisions/` — ADRs (architecture decision records, sequence-numbered)
+- `08-incidents/` — postmortems (template ready)
+- `meta/` — vault conventions, agent-guide
+
+### Routing by intent
+
+| Task | Read |
+|---|---|
+| "How does feature X work?" | `02-features/<feature>.md` |
+| "How do I do X in production?" | `06-runbooks/<task>.md` |
+| "Why is it built this way?" | `07-decisions/` |
+| "What's the schema?" | `03-data/schema-reference.md` |
+| Touching AWS / Lambda / deploy | `04-infra/` |
+| Touching auth, RLS, share-token security | `02-features/auth-and-sessions.md`, `03-data/rls-and-grants.md`, ADRs 0001 + 0004 |
+
+### Verification rule
+
+The vault is a *map*; the source code is the *territory*. A note is a claim that something existed when it was written. **Before recommending action based on a note, verify the file paths and code it references still exist** (use Glob/Grep). If a note conflicts with the code, trust the code and update the note.
+
+### Update the vault as part of the work
+
+When you complete one of these, update the vault in the same task:
+
+- **Shipped a new feature** → new note in `02-features/`, link from `HOME.md`. Add an ADR in `07-decisions/` if a non-obvious tradeoff was made.
+- **Resolved a production incident** → copy `08-incidents/_template.md` into a new postmortem. Add a runbook if the response is reusable.
+- **Changed the DB schema** → update `03-data/schema-reference.md` and add a one-liner to `03-data/migrations-log.md`.
+- **Renamed/moved a file** referenced by the vault → update every `Source files:` mention.
+- **Made a major architecture decision** → write a new sequence-numbered ADR. Don't bury it in commit messages.
+
+When in doubt, default to *not* updating — better stale-but-honest than wrong. Flag the gap to the user.
+
 ## Commands
 
 ```bash
