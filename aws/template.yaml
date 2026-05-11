@@ -41,13 +41,13 @@ Parameters:
 
   LambdaTimeout:
     Type: Number
-    Description: Lambda function timeout in seconds (increased to 120s to handle large images safely)
-    Default: 120
+    Description: Lambda function timeout in seconds. 300s gives marathon-size (24MP+) photos enough headroom that the Sharp+Rekognition pipeline never races the runtime. Lowering this risks rows getting stuck in 'processing' (see recover-stuck-processing runbook).
+    Default: 300
 
   SQSBatchSize:
     Type: Number
-    Description: Number of SQS messages per Lambda invocation
-    Default: 15
+    Description: Number of SQS messages per Lambda invocation. 5 keeps total work per invocation small enough that a single slow photo can't blow the timeout for the whole batch.
+    Default: 5
     MinValue: 1
     MaxValue: 20
 
@@ -88,7 +88,7 @@ Resources:
     Properties:
       QueueName: PaksitPhotos-IndexQueue
       SqsManagedSseEnabled: true
-      VisibilityTimeout: 720  # 6x Lambda timeout (120s × 6 = 720s)
+      VisibilityTimeout: 1800  # 6x Lambda timeout (300s × 6 = 1800s)
       ReceiveMessageWaitTimeSeconds: 20  # long polling
       RedrivePolicy:
         deadLetterTargetArn: !GetAtt IndexDLQ.Arn
@@ -186,7 +186,11 @@ Resources:
       Runtime: nodejs22.x
       CodeUri: lambda/
       Timeout: !Ref LambdaTimeout
-      MemorySize: 1536
+      # 3008MB: Sharp decodes a 24MP JPEG to ~70MB raw; with PROCESS_CONCURRENCY=3
+      # the working set is ~210MB, leaving healthy headroom for Buffer copies and
+      # the Node runtime. AWS also scales CPU with memory — at 3008MB we're past
+      # the 2-vCPU threshold which roughly halves Sharp encode time.
+      MemorySize: 3008
       #ReservedConcurrentExecutions: 50  # 50 Lambdas × 5 concurrent per batch. Matches 100 TPS Rekognition quota. - i will manually uncomment this when the aws quota is already approved
       #ReservedConcurrentExecutions: 15  # ~15 Lambdas × 15 batch ≈ 100+ TPS. Lower if Rekognition quota
       # NOTE: ReservedConcurrentExecutions removed for us-west-1 deployment because account default is only 10.

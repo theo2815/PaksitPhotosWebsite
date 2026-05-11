@@ -1,0 +1,24 @@
+-- ============================================================
+-- Migration 016: Drop photos_file_hash_required check constraint
+-- ============================================================
+-- Migration 015 added `CHECK (file_hash IS NOT NULL) NOT VALID` intending
+-- to enforce file_hash on new rows while exempting legacy NULL-hash rows.
+-- The migration comment was wrong: Postgres re-validates the constraint on
+-- every UPDATE to an affected row, not just on INSERT. That meant every
+-- update to a legacy NULL-hash row (including the FaceIndexer Lambda's
+-- status flips) was silently rejected, leaving photos stuck in 'pending'
+-- or 'processing' for weeks before the divergence between events.photo_count
+-- and the share gallery's 'done' count surfaced the bug on 2026-05-11.
+--
+-- Defense-in-depth is given up here. file_hash is still required at the
+-- API boundary (/api/upload/presign + /api/upload/complete) — those routes
+-- compute and validate the SHA-256 hash before any row reaches Postgres.
+-- If we want DB-level enforcement back later, the path is:
+--   1. Backfill 'legacy-' || id::text into every NULL-hash row across all
+--      events (see scripts/backfill-legacy-hash.mjs or do it inline in SQL).
+--   2. Re-add the constraint without NOT VALID:
+--      ALTER TABLE photos ADD CONSTRAINT photos_file_hash_required
+--        CHECK (file_hash IS NOT NULL);
+--   No initial scan needed at that point because every row is non-NULL.
+
+ALTER TABLE photos DROP CONSTRAINT IF EXISTS photos_file_hash_required;

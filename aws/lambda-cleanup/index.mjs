@@ -78,7 +78,17 @@ async function deleteRekognitionFaces(faceIds) {
 export async function handler(event = {}) {
   const action = event?.action || 'events';
   if (action === 'orphans') {
-    return await cleanupOrphans();
+    // Hourly path: two related recoveries that both leave rows in a state
+    // the operator/reprocess script can act on.
+    //   1. cleanupOrphans()         — delete rows whose S3 object never landed.
+    //   2. recoverStuckProcessing() — flip rows whose Lambda died mid-flight
+    //                                  (status='processing' forever) back to
+    //                                  'pending' so the reprocess script picks
+    //                                  them up. See recover-stuck-processing
+    //                                  runbook in the vault.
+    const orphans = await cleanupOrphans();
+    const recovery = await recoverStuckProcessing();
+    return { orphans, recovery };
   }
   return await cleanupEvents();
 }
@@ -277,5 +287,83 @@ async function cleanupOrphans() {
     affectedEvents: affectedEventIds.length,
   };
   console.log('Orphan cleanup complete:', JSON.stringify(summary));
+  return summary;
+}
+
+/**
+ * Reset rows stuck in `processing_status='processing'` back to `'pending'`.
+ *
+ * Why: the FaceIndexer flips status to 'processing' before doing work, and
+ * only flips it again from the catch block (→ 'failed' or 'pending'). If the
+ * Lambda is killed by the runtime (timeout, OOM) the catch never runs, so the
+ * row sits in 'processing' forever. SQS retries 3× then DLQs the message,
+ * meaning no automatic retry will ever recover it.
+ *
+ * Cutoff: 60 minutes from `created_at`. The schema has no `updated_at`
+ * column, but reprocesses don't insert new rows — `created_at` is always the
+ * original upload time, so any actively-processing row will have
+ * created_at far in the past. With LambdaTimeout=300s and
+ * VisibilityTimeout=1800s, a single SQS message can legitimately keep a row
+ * in 'processing' for at most VisibilityTimeout × maxReceiveCount = 90min,
+ * but in practice the Lambda finishes in seconds. 60min strikes a balance:
+ * fast enough for visible recovery within two hourly runs, slow enough to
+ * never race a healthy Lambda invocation.
+ *
+ * Note: we only flip status. We do NOT re-publish an SQS message — the
+ * operator runs scripts/reprocess-photos.mjs after seeing the recovery
+ * counter move. Keeping the Lambda's blast radius small is intentional.
+ */
+async function recoverStuckProcessing() {
+  const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  console.log(`Stuck-processing recovery started: scanning rows older than ${cutoff}`);
+
+  const { data: stuck, error: fetchError } = await supabase
+    .from('photos')
+    .select('id, event_id')
+    .eq('processing_status', 'processing')
+    .lt('created_at', cutoff);
+
+  if (fetchError) {
+    console.error('Failed to fetch stuck rows:', fetchError.message);
+    throw fetchError;
+  }
+  if (!stuck || stuck.length === 0) {
+    console.log('No stuck processing rows. Done.');
+    return { recovered: 0 };
+  }
+
+  // Same spirit as cleanupOrphans guardrail — 5-figure recovery is a bug or
+  // a one-off backfill, not steady state. Surface and abort.
+  if (stuck.length > MAX_ORPHANS_PER_RUN) {
+    const msg = `ABORT: ${stuck.length} stuck rows exceed guardrail of ${MAX_ORPHANS_PER_RUN}`;
+    console.error(msg);
+    throw new Error(msg);
+  }
+
+  console.log(`Resetting ${stuck.length} rows from 'processing' → 'pending'`);
+
+  const DB_BATCH = 100;
+  const ids = stuck.map((r) => r.id);
+  for (let i = 0; i < ids.length; i += DB_BATCH) {
+    const batch = ids.slice(i, i + DB_BATCH);
+    // .eq('processing_status', 'processing') is a race guard — if a Lambda
+    // legitimately finished between our SELECT and this UPDATE we won't
+    // clobber the new state ('done' or 'failed').
+    const { error } = await supabase
+      .from('photos')
+      .update({ processing_status: 'pending' })
+      .in('id', batch)
+      .eq('processing_status', 'processing');
+    if (error) {
+      console.error(`  Reset failed at offset ${i}:`, error.message);
+      throw error;
+    }
+  }
+
+  const summary = {
+    recovered: stuck.length,
+    affectedEvents: new Set(stuck.map((r) => r.event_id)).size,
+  };
+  console.log('Stuck-processing recovery complete:', JSON.stringify(summary));
   return summary;
 }

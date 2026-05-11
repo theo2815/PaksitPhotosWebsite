@@ -164,10 +164,18 @@ async function processPhoto(s3Key) {
     return;
   }
 
-  await supabase
-    .from('photos')
-    .update({ processing_status: 'processing' })
-    .eq('id', photo.id);
+  // All UPDATEs below are checked. Silently-dropped errors from a forgotten
+  // return-value check are what hid the migration-015 constraint incident
+  // on 2026-05-11 — photos sat in 'pending' or 'processing' for weeks
+  // with no log line, no DLQ message, no metric. Throw on every error so
+  // failures surface via batchItemFailures → SQS retry → DLQ alarm.
+  {
+    const { error } = await supabase
+      .from('photos')
+      .update({ processing_status: 'processing' })
+      .eq('id', photo.id);
+    if (error) throw new Error(`Set processing failed for photo ${photo.id}: ${error.message}`);
+  }
 
   try {
     // Step 1: Generate thumbnail + display images.
@@ -179,7 +187,10 @@ async function processPhoto(s3Key) {
     // indexing (Step 2) can take 1-3 more seconds — no reason to block visibility.
     const earlyUpdate = { thumbnail_url: thumbKey, display_url: displayKey };
     if (dateTaken) earlyUpdate.date_taken = dateTaken;
-    await supabase.from('photos').update(earlyUpdate).eq('id', photo.id);
+    {
+      const { error } = await supabase.from('photos').update(earlyUpdate).eq('id', photo.id);
+      if (error) throw new Error(`Early thumbnail update failed for photo ${photo.id}: ${error.message}`);
+    }
 
     // Step 2: Index faces in Rekognition (slower, but photo is already visible).
     const faceRecords = await indexFaces(s3Key);
@@ -206,13 +217,16 @@ async function processPhoto(s3Key) {
     }
 
     // Step 4: Final update — mark processing complete with face count.
-    await supabase
-      .from('photos')
-      .update({
-        processing_status: 'done',
-        face_count: faceRecords.length,
-      })
-      .eq('id', photo.id);
+    {
+      const { error } = await supabase
+        .from('photos')
+        .update({
+          processing_status: 'done',
+          face_count: faceRecords.length,
+        })
+        .eq('id', photo.id);
+      if (error) throw new Error(`Final done update failed for photo ${photo.id}: ${error.message}`);
+    }
 
     console.log(`Indexed photo ${photo.id}: ${faceRecords.length} face(s), thumb=${thumbKey}, dateTaken=${dateTaken || 'none'}`);
   } catch (err) {
@@ -223,17 +237,16 @@ async function processPhoto(s3Key) {
       || err.message?.includes('Provisioned rate exceeded')
       || err.name === 'ThrottlingException';
 
-    if (!isThrottle) {
-      await supabase
-        .from('photos')
-        .update({ processing_status: 'failed' })
-        .eq('id', photo.id);
-    } else {
-      // Reset to pending so it can be retried
-      await supabase
-        .from('photos')
-        .update({ processing_status: 'pending' })
-        .eq('id', photo.id);
+    // The status flip inside catch is best-effort: if it fails too (e.g.,
+    // Supabase is the reason we're in this catch), we log but don't mask
+    // the original err — re-throwing that is what triggers SQS retry.
+    const nextStatus = isThrottle ? 'pending' : 'failed';
+    const { error: flipError } = await supabase
+      .from('photos')
+      .update({ processing_status: nextStatus })
+      .eq('id', photo.id);
+    if (flipError) {
+      console.error(`  Failed to set status=${nextStatus} for photo ${photo.id}: ${flipError.message}`);
     }
 
     throw err;
