@@ -1,6 +1,7 @@
 import { S3Client, ListObjectsV2Command, DeleteObjectsCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { RekognitionClient, DeleteFacesCommand } from '@aws-sdk/client-rekognition';
 import { createClient } from '@supabase/supabase-js';
+import postgres from 'postgres';
 
 const s3 = new S3Client({ region: process.env.AWS_REGION });
 const rekognition = new RekognitionClient({ region: process.env.AWS_REGION });
@@ -8,6 +9,23 @@ const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
+
+// USE_PG_DIRECT routes Lambda DB writes through Supavisor instead of
+// supabase-js → PostgREST. See ADR 0008 / FaceIndexer for full rationale.
+const USE_PG_DIRECT = process.env.USE_PG_DIRECT === 'true';
+
+let sqlSingleton = null;
+function getSql() {
+  if (sqlSingleton) return sqlSingleton;
+  sqlSingleton = postgres(process.env.SUPABASE_DB_URL, {
+    max: 3,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    prepare: false,     // required for Supavisor transaction mode
+    ssl: 'require',
+  });
+  return sqlSingleton;
+}
 
 const BUCKET = process.env.S3_BUCKET_NAME;
 const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
@@ -99,15 +117,25 @@ async function cleanupEvents() {
 
   // Find events explicitly scheduled for deletion. NULL is excluded so events
   // never auto-delete unless an admin explicitly opted in.
-  const { data: expiredEvents, error: fetchError } = await supabase
-    .from('events')
-    .select('id, name, scheduled_delete_at')
-    .lte('scheduled_delete_at', nowISO)
-    .not('scheduled_delete_at', 'is', null);
-
-  if (fetchError) {
-    console.error('Failed to fetch expired events:', fetchError.message);
-    throw fetchError;
+  let expiredEvents;
+  if (USE_PG_DIRECT) {
+    const sql = getSql();
+    expiredEvents = await sql`
+      SELECT id, name, scheduled_delete_at FROM events
+       WHERE scheduled_delete_at IS NOT NULL
+         AND scheduled_delete_at <= ${nowISO}
+    `;
+  } else {
+    const { data, error: fetchError } = await supabase
+      .from('events')
+      .select('id, name, scheduled_delete_at')
+      .lte('scheduled_delete_at', nowISO)
+      .not('scheduled_delete_at', 'is', null);
+    if (fetchError) {
+      console.error('Failed to fetch expired events:', fetchError.message);
+      throw fetchError;
+    }
+    expiredEvents = data;
   }
 
   if (!expiredEvents || expiredEvents.length === 0) {
@@ -133,11 +161,25 @@ async function cleanupEvents() {
       const PAGE_SIZE = 1000;
       let offset = 0;
       while (true) {
-        const { data: batch } = await supabase
-          .from('face_mappings')
-          .select('face_id, photos!inner(event_id)')
-          .eq('photos.event_id', event.id)
-          .range(offset, offset + PAGE_SIZE - 1);
+        let batch;
+        if (USE_PG_DIRECT) {
+          const sql = getSql();
+          batch = await sql`
+            SELECT fm.face_id
+              FROM face_mappings fm
+              JOIN photos p ON p.id = fm.photo_id
+             WHERE p.event_id = ${event.id}
+             ORDER BY fm.face_id
+             LIMIT ${PAGE_SIZE} OFFSET ${offset}
+          `;
+        } else {
+          const { data } = await supabase
+            .from('face_mappings')
+            .select('face_id, photos!inner(event_id)')
+            .eq('photos.event_id', event.id)
+            .range(offset, offset + PAGE_SIZE - 1);
+          batch = data;
+        }
         if (!batch || batch.length === 0) break;
         for (const m of batch) {
           if (m.face_id) faceIds.push(m.face_id);
@@ -158,12 +200,16 @@ async function cleanupEvents() {
       ]);
 
       // 3. Delete event from DB (cascades to photos + face_mappings)
-      const { error: deleteError } = await supabase
-        .from('events')
-        .delete()
-        .eq('id', event.id);
-
-      if (deleteError) throw deleteError;
+      if (USE_PG_DIRECT) {
+        const sql = getSql();
+        await sql`DELETE FROM events WHERE id = ${event.id}`;
+      } else {
+        const { error: deleteError } = await supabase
+          .from('events')
+          .delete()
+          .eq('id', event.id);
+        if (deleteError) throw deleteError;
+      }
 
       const totalS3 = s3Deleted + thumbsDeleted + displayDeleted + coversDeleted + coversThumbDeleted + coversDisplayDeleted;
       console.log(`  Cleaned: ${totalS3} S3 objects, ${facesDeleted} faces`);
@@ -202,17 +248,29 @@ async function cleanupOrphans() {
   const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
   console.log(`Orphan cleanup started: scanning rows older than ${cutoff}`);
 
-  const { data: candidates, error: fetchError } = await supabase
-    .from('photos')
-    .select('id, s3_key, event_id')
-    .eq('processing_status', 'pending')
-    .is('thumbnail_url', null)
-    .eq('face_count', 0)
-    .lt('created_at', cutoff);
-
-  if (fetchError) {
-    console.error('Failed to fetch orphan candidates:', fetchError.message);
-    throw fetchError;
+  let candidates;
+  if (USE_PG_DIRECT) {
+    const sql = getSql();
+    candidates = await sql`
+      SELECT id, s3_key, event_id FROM photos
+       WHERE processing_status = 'pending'
+         AND thumbnail_url IS NULL
+         AND face_count = 0
+         AND created_at < ${cutoff}
+    `;
+  } else {
+    const { data, error: fetchError } = await supabase
+      .from('photos')
+      .select('id, s3_key, event_id')
+      .eq('processing_status', 'pending')
+      .is('thumbnail_url', null)
+      .eq('face_count', 0)
+      .lt('created_at', cutoff);
+    if (fetchError) {
+      console.error('Failed to fetch orphan candidates:', fetchError.message);
+      throw fetchError;
+    }
+    candidates = data;
   }
   if (!candidates || candidates.length === 0) {
     console.log('No orphan candidates. Done.');
@@ -256,30 +314,53 @@ async function cleanupOrphans() {
   console.log(`Deleting ${confirmed.length} confirmed orphan rows...`);
 
   // PostgREST .in() URLs overflow the 16KB header limit at ~500 UUIDs;
-  // 100 keeps us well under.
+  // 100 keeps us well under. Direct-PG path inherits the same batch size
+  // for consistency, though it has no URL-length concern.
   const DB_BATCH = 100;
   const photoIds = confirmed.map((r) => r.id);
   for (let i = 0; i < photoIds.length; i += DB_BATCH) {
     const batch = photoIds.slice(i, i + DB_BATCH);
-    const { error } = await supabase.from('photos').delete().in('id', batch);
-    if (error) {
-      console.error(`  DB delete failed at offset ${i}:`, error.message);
-      throw error;
+    if (USE_PG_DIRECT) {
+      const sql = getSql();
+      try {
+        await sql`DELETE FROM photos WHERE id = ANY(${batch})`;
+      } catch (err) {
+        console.error(`  DB delete failed at offset ${i}:`, err.message);
+        throw err;
+      }
+    } else {
+      const { error } = await supabase.from('photos').delete().in('id', batch);
+      if (error) {
+        console.error(`  DB delete failed at offset ${i}:`, error.message);
+        throw error;
+      }
     }
   }
 
   // Recompute photo_count for each affected event from the live row count.
   const affectedEventIds = [...new Set(confirmed.map((r) => r.event_id))];
   for (const eventId of affectedEventIds) {
-    const { count } = await supabase
-      .from('photos')
-      .select('id', { count: 'exact', head: true })
-      .eq('event_id', eventId);
-    const { error: updErr } = await supabase
-      .from('events')
-      .update({ photo_count: count ?? 0 })
-      .eq('id', eventId);
-    if (updErr) console.warn(`  photo_count update failed for ${eventId}: ${updErr.message}`);
+    if (USE_PG_DIRECT) {
+      const sql = getSql();
+      try {
+        const [{ count }] = await sql`
+          SELECT count(*)::int AS count FROM photos WHERE event_id = ${eventId}
+        `;
+        await sql`UPDATE events SET photo_count = ${count ?? 0} WHERE id = ${eventId}`;
+      } catch (err) {
+        console.warn(`  photo_count update failed for ${eventId}: ${err.message}`);
+      }
+    } else {
+      const { count } = await supabase
+        .from('photos')
+        .select('id', { count: 'exact', head: true })
+        .eq('event_id', eventId);
+      const { error: updErr } = await supabase
+        .from('events')
+        .update({ photo_count: count ?? 0 })
+        .eq('id', eventId);
+      if (updErr) console.warn(`  photo_count update failed for ${eventId}: ${updErr.message}`);
+    }
   }
 
   const summary = {
@@ -317,15 +398,25 @@ async function recoverStuckProcessing() {
   const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   console.log(`Stuck-processing recovery started: scanning rows older than ${cutoff}`);
 
-  const { data: stuck, error: fetchError } = await supabase
-    .from('photos')
-    .select('id, event_id')
-    .eq('processing_status', 'processing')
-    .lt('created_at', cutoff);
-
-  if (fetchError) {
-    console.error('Failed to fetch stuck rows:', fetchError.message);
-    throw fetchError;
+  let stuck;
+  if (USE_PG_DIRECT) {
+    const sql = getSql();
+    stuck = await sql`
+      SELECT id, event_id FROM photos
+       WHERE processing_status = 'processing'
+         AND created_at < ${cutoff}
+    `;
+  } else {
+    const { data, error: fetchError } = await supabase
+      .from('photos')
+      .select('id, event_id')
+      .eq('processing_status', 'processing')
+      .lt('created_at', cutoff);
+    if (fetchError) {
+      console.error('Failed to fetch stuck rows:', fetchError.message);
+      throw fetchError;
+    }
+    stuck = data;
   }
   if (!stuck || stuck.length === 0) {
     console.log('No stuck processing rows. Done.');
@@ -346,17 +437,31 @@ async function recoverStuckProcessing() {
   const ids = stuck.map((r) => r.id);
   for (let i = 0; i < ids.length; i += DB_BATCH) {
     const batch = ids.slice(i, i + DB_BATCH);
-    // .eq('processing_status', 'processing') is a race guard — if a Lambda
-    // legitimately finished between our SELECT and this UPDATE we won't
-    // clobber the new state ('done' or 'failed').
-    const { error } = await supabase
-      .from('photos')
-      .update({ processing_status: 'pending' })
-      .in('id', batch)
-      .eq('processing_status', 'processing');
-    if (error) {
-      console.error(`  Reset failed at offset ${i}:`, error.message);
-      throw error;
+    // The processing_status = 'processing' clause is a race guard — if a
+    // Lambda legitimately finished between our SELECT and this UPDATE we
+    // won't clobber the new state ('done' or 'failed').
+    if (USE_PG_DIRECT) {
+      const sql = getSql();
+      try {
+        await sql`
+          UPDATE photos SET processing_status = 'pending'
+           WHERE id = ANY(${batch})
+             AND processing_status = 'processing'
+        `;
+      } catch (err) {
+        console.error(`  Reset failed at offset ${i}:`, err.message);
+        throw err;
+      }
+    } else {
+      const { error } = await supabase
+        .from('photos')
+        .update({ processing_status: 'pending' })
+        .in('id', batch)
+        .eq('processing_status', 'processing');
+      if (error) {
+        console.error(`  Reset failed at offset ${i}:`, error.message);
+        throw error;
+      }
     }
   }
 

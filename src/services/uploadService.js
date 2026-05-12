@@ -1,4 +1,5 @@
 import { API_ROUTES } from '@/constants/apiRoutes';
+import { fetchWithRetry } from '@/lib/http/retryFetch';
 
 const PRESIGN_BATCH_SIZE = 500;
 // Matches the server cap in /api/upload/complete (lowered from 500 to 200
@@ -45,7 +46,7 @@ export async function hashFiles(files) {
  * Batches are sent in parallel (independent of each other).
  * Returns { urls, duplicates }.
  */
-export async function getPresignedUrls(eventId, files, fileHashes) {
+export async function getPresignedUrls(eventId, files, fileHashes, { onRetry, signal } = {}) {
   const batches = [];
   for (let i = 0; i < files.length; i += PRESIGN_BATCH_SIZE) {
     batches.push(files.slice(i, i + PRESIGN_BATCH_SIZE));
@@ -60,11 +61,15 @@ export async function getPresignedUrls(eventId, files, fileHashes) {
         hash: fileHashes.get(f),
       }));
 
-      const response = await fetch(API_ROUTES.UPLOAD_PRESIGN, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, files: payload }),
-      });
+      const response = await fetchWithRetry(
+        API_ROUTES.UPLOAD_PRESIGN,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventId, files: payload }),
+        },
+        { onRetry, signal }
+      );
 
       const result = await response.json();
       if (!response.ok) throw new Error(result.error?.message || 'Failed to get presigned URLs');
@@ -83,7 +88,7 @@ export async function getPresignedUrls(eventId, files, fileHashes) {
  * This ensures Lambda can find DB rows when S3 ObjectCreated triggers fire.
  * Batches are sent in parallel (each batch is an independent insert).
  */
-async function registerPhotos(eventId, presignedUrls) {
+async function registerPhotos(eventId, presignedUrls, { onRetry, signal } = {}) {
   const batches = [];
   for (let i = 0; i < presignedUrls.length; i += REGISTER_BATCH_SIZE) {
     batches.push(presignedUrls.slice(i, i + REGISTER_BATCH_SIZE));
@@ -97,11 +102,15 @@ async function registerPhotos(eventId, presignedUrls) {
         hash: u.hash,
       }));
 
-      const response = await fetch(API_ROUTES.UPLOAD_COMPLETE, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventId, files }),
-      });
+      const response = await fetchWithRetry(
+        API_ROUTES.UPLOAD_COMPLETE,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ eventId, files }),
+        },
+        { onRetry, signal }
+      );
 
       const result = await response.json();
       if (!response.ok) throw new Error(result.error?.message || 'Failed to register photos');
@@ -174,12 +183,16 @@ async function uploadFileWithRetry(uploadUrl, file, contentType, onProgress, sig
  * Face indexing happens asynchronously via S3 -> SQS -> Lambda.
  * Returns { inserted, total, message }.
  */
-export async function markUploadComplete(eventId, files) {
-  const response = await fetch(API_ROUTES.UPLOAD_COMPLETE, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ eventId, files }),
-  });
+export async function markUploadComplete(eventId, files, { onRetry, signal } = {}) {
+  const response = await fetchWithRetry(
+    API_ROUTES.UPLOAD_COMPLETE,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ eventId, files }),
+    },
+    { onRetry, signal }
+  );
 
   const result = await response.json();
   if (!response.ok) throw new Error(result.error?.message || 'Failed to register photos');
@@ -243,6 +256,7 @@ function createAsyncQueue() {
  * @param {Function} options.onDuplicatesFound - (filenames[]) — dupes already in this event
  * @param {Function} options.onDuplicatesInBatch - (filenames[]) — same content duped within this selection
  * @param {Function} options.onHashProgress - (done, total) callback
+ * @param {Function} options.onRetry - ({ attempt, totalAttempts, delayMs, reason }) fired when /presign or /complete is retried
  * @param {AbortSignal} options.signal - abort signal to cancel uploads
  * @returns {Promise<{ uploaded: Object[], failed: Object[], duplicates: Object[], registered: number }>}
  */
@@ -255,6 +269,7 @@ export async function uploadBatch(eventId, files, options = {}) {
     onDuplicatesFound,
     onDuplicatesInBatch,
     onHashProgress,
+    onRetry,
     signal,
   } = options;
 
@@ -345,7 +360,7 @@ export async function uploadBatch(eventId, files, options = {}) {
     const survivorFiles = survivors.map((e) => e.file);
     const fileHashesMap = new Map(survivors.map((e) => [e.file, e.hash]));
 
-    const { urls, duplicates } = await getPresignedUrls(eventId, survivorFiles, fileHashesMap);
+    const { urls, duplicates } = await getPresignedUrls(eventId, survivorFiles, fileHashesMap, { onRetry, signal });
 
     if (duplicates.length > 0) {
       allDuplicates.push(...duplicates);
@@ -354,7 +369,7 @@ export async function uploadBatch(eventId, files, options = {}) {
 
     if (urls.length === 0) return;
 
-    const registered = await registerPhotos(eventId, urls);
+    const registered = await registerPhotos(eventId, urls, { onRetry, signal });
     totalRegistered += registered;
 
     // Map each presigned URL back to its source entry by hash, tracking used

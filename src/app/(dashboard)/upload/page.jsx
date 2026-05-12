@@ -44,6 +44,7 @@ export default function UploadPage() {
   const [uploadState, setUploadState] = useState(UPLOAD_STATES.IDLE);
   const [duplicateNames, setDuplicateNames] = useState([]);
   const [hashProgress, setHashProgress] = useState({ done: 0, total: 0 });
+  const [retryInfo, setRetryInfo] = useState(null);
 
   const abortControllerRef = useRef(null);
 
@@ -108,6 +109,7 @@ export default function UploadPage() {
     setFileStatuses({});
     setDuplicateNames([]);
     setHashProgress({ done: 0, total: files.length });
+    setRetryInfo(null);
 
     const markFileDuplicate = (name) => {
       const idx = files.findIndex((f, i) => f.name === name && fileStatuses[i] !== 'duplicate');
@@ -148,6 +150,9 @@ export default function UploadPage() {
         },
         onFileFailed: (idx) => {
           setFileStatuses((prev) => ({ ...prev, [idx]: 'failed' }));
+        },
+        onRetry: ({ attempt, totalAttempts, reason }) => {
+          setRetryInfo({ attempt, totalAttempts, reason });
         },
       });
 
@@ -277,6 +282,17 @@ export default function UploadPage() {
                   />
                 </div>
               </div>
+            </div>
+          )}
+
+          {retryInfo && (uploadState === UPLOAD_STATES.HASHING || uploadState === UPLOAD_STATES.UPLOADING) && (
+            <div className={styles.retryBanner}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+              <span>
+                Server busy, retrying ({retryInfo.attempt}/{retryInfo.totalAttempts - 1})…
+              </span>
             </div>
           )}
 

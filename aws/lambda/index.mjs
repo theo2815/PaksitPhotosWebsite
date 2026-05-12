@@ -1,6 +1,7 @@
 import { RekognitionClient, IndexFacesCommand } from '@aws-sdk/client-rekognition';
 import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { createClient } from '@supabase/supabase-js';
+import postgres from 'postgres';
 import sharp from 'sharp';
 
 const rekognition = new RekognitionClient({ region: process.env.AWS_REGION });
@@ -9,6 +10,25 @@ const supabase = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
+
+// USE_PG_DIRECT routes Lambda DB writes through Supavisor (transaction-mode
+// pooler) instead of supabase-js → PostgREST. Isolating Lambda writes onto a
+// separate backend pool prevents user-facing API routes from contending with
+// the ingest workload during 10k–20k-photo uploads. See ADR 0008.
+const USE_PG_DIRECT = process.env.USE_PG_DIRECT === 'true';
+
+let sqlSingleton = null;
+function getSql() {
+  if (sqlSingleton) return sqlSingleton;
+  sqlSingleton = postgres(process.env.SUPABASE_DB_URL, {
+    max: 3,             // ~30 backend conns at peak (10 warm Lambdas × 3)
+    idle_timeout: 20,
+    connect_timeout: 10,
+    prepare: false,     // required for Supavisor transaction mode
+    ssl: 'require',
+  });
+  return sqlSingleton;
+}
 
 const COLLECTION_ID = process.env.REKOGNITION_COLLECTION_ID;
 const BUCKET = process.env.S3_BUCKET_NAME;
@@ -146,13 +166,22 @@ function parseExifDate(exifBuffer) {
 }
 
 async function processPhoto(s3Key) {
-  const { data: photo, error: findError } = await supabase
-    .from('photos')
-    .select('id, processing_status')
-    .eq('s3_key', s3Key)
-    .maybeSingle();
-
-  if (findError) throw new Error(`DB lookup failed for ${s3Key}: ${findError.message}`);
+  let photo;
+  if (USE_PG_DIRECT) {
+    const sql = getSql();
+    const rows = await sql`
+      SELECT id, processing_status FROM photos WHERE s3_key = ${s3Key}
+    `;
+    photo = rows[0] || null;
+  } else {
+    const { data, error: findError } = await supabase
+      .from('photos')
+      .select('id, processing_status')
+      .eq('s3_key', s3Key)
+      .maybeSingle();
+    if (findError) throw new Error(`DB lookup failed for ${s3Key}: ${findError.message}`);
+    photo = data;
+  }
 
   if (!photo) {
     // Row not yet committed — throw so SQS retries (up to 3 attempts before DLQ)
@@ -169,7 +198,10 @@ async function processPhoto(s3Key) {
   // on 2026-05-11 — photos sat in 'pending' or 'processing' for weeks
   // with no log line, no DLQ message, no metric. Throw on every error so
   // failures surface via batchItemFailures → SQS retry → DLQ alarm.
-  {
+  if (USE_PG_DIRECT) {
+    const sql = getSql();
+    await sql`UPDATE photos SET processing_status = 'processing' WHERE id = ${photo.id}`;
+  } else {
     const { error } = await supabase
       .from('photos')
       .update({ processing_status: 'processing' })
@@ -187,7 +219,25 @@ async function processPhoto(s3Key) {
     // indexing (Step 2) can take 1-3 more seconds — no reason to block visibility.
     const earlyUpdate = { thumbnail_url: thumbKey, display_url: displayKey };
     if (dateTaken) earlyUpdate.date_taken = dateTaken;
-    {
+    if (USE_PG_DIRECT) {
+      const sql = getSql();
+      if (dateTaken) {
+        await sql`
+          UPDATE photos
+             SET thumbnail_url = ${thumbKey},
+                 display_url = ${displayKey},
+                 date_taken = ${dateTaken}
+           WHERE id = ${photo.id}
+        `;
+      } else {
+        await sql`
+          UPDATE photos
+             SET thumbnail_url = ${thumbKey},
+                 display_url = ${displayKey}
+           WHERE id = ${photo.id}
+        `;
+      }
+    } else {
       const { error } = await supabase.from('photos').update(earlyUpdate).eq('id', photo.id);
       if (error) throw new Error(`Early thumbnail update failed for photo ${photo.id}: ${error.message}`);
     }
@@ -205,19 +255,35 @@ async function processPhoto(s3Key) {
         bbox: record.Face.BoundingBox,
       }));
 
-      const { error: mappingError } = await supabase
-        .from('face_mappings')
-        .upsert(mappings, { onConflict: 'photo_id,face_id', ignoreDuplicates: true });
+      if (USE_PG_DIRECT) {
+        const sql = getSql();
+        await sql`
+          INSERT INTO face_mappings ${sql(mappings, 'photo_id', 'face_id', 'confidence', 'bbox')}
+          ON CONFLICT (photo_id, face_id) DO NOTHING
+        `;
+      } else {
+        const { error: mappingError } = await supabase
+          .from('face_mappings')
+          .upsert(mappings, { onConflict: 'photo_id,face_id', ignoreDuplicates: true });
 
-      if (mappingError) {
-        // Throw so SQS retries — photo stays in 'processing' and retry is safe
-        // (thumbnails already in S3, Rekognition indexing is idempotent, upsert is idempotent)
-        throw new Error(`face_mappings upsert failed for photo ${photo.id}: ${mappingError.message}`);
+        if (mappingError) {
+          // Throw so SQS retries — photo stays in 'processing' and retry is safe
+          // (thumbnails already in S3, Rekognition indexing is idempotent, upsert is idempotent)
+          throw new Error(`face_mappings upsert failed for photo ${photo.id}: ${mappingError.message}`);
+        }
       }
     }
 
     // Step 4: Final update — mark processing complete with face count.
-    {
+    if (USE_PG_DIRECT) {
+      const sql = getSql();
+      await sql`
+        UPDATE photos
+           SET processing_status = 'done',
+               face_count = ${faceRecords.length}
+         WHERE id = ${photo.id}
+      `;
+    } else {
       const { error } = await supabase
         .from('photos')
         .update({
@@ -241,12 +307,21 @@ async function processPhoto(s3Key) {
     // Supabase is the reason we're in this catch), we log but don't mask
     // the original err — re-throwing that is what triggers SQS retry.
     const nextStatus = isThrottle ? 'pending' : 'failed';
-    const { error: flipError } = await supabase
-      .from('photos')
-      .update({ processing_status: nextStatus })
-      .eq('id', photo.id);
-    if (flipError) {
-      console.error(`  Failed to set status=${nextStatus} for photo ${photo.id}: ${flipError.message}`);
+    if (USE_PG_DIRECT) {
+      try {
+        const sql = getSql();
+        await sql`UPDATE photos SET processing_status = ${nextStatus} WHERE id = ${photo.id}`;
+      } catch (flipErr) {
+        console.error(`  Failed to set status=${nextStatus} for photo ${photo.id}: ${flipErr.message}`);
+      }
+    } else {
+      const { error: flipError } = await supabase
+        .from('photos')
+        .update({ processing_status: nextStatus })
+        .eq('id', photo.id);
+      if (flipError) {
+        console.error(`  Failed to set status=${nextStatus} for photo ${photo.id}: ${flipError.message}`);
+      }
     }
 
     throw err;

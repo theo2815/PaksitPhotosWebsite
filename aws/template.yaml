@@ -23,6 +23,26 @@ Parameters:
     Description: Supabase service_role key (bypasses RLS)
     NoEcho: true
 
+  SupabaseDbUrl:
+    Type: String
+    Description: >
+      Supavisor transaction-mode connection URI for direct-PG path
+      (Project Settings → Database → Connection pooling → Transaction mode).
+      Only read when USE_PG_DIRECT=true; safe to leave blank otherwise.
+    NoEcho: true
+    Default: ""
+
+  UsePgDirect:
+    Type: String
+    Description: >
+      Feature flag for direct-PG via Supavisor (ADR 0008 step 3).
+      "true" routes Lambda DB writes through the postgres client; "false"
+      keeps supabase-js / PostgREST. Flip via Lambda env to roll back.
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+
   RekognitionCollectionId:
     Type: String
     Description: Rekognition face collection ID
@@ -200,6 +220,8 @@ Resources:
         Variables:
           SUPABASE_URL: !Ref SupabaseUrl
           SUPABASE_SERVICE_ROLE_KEY: !Ref SupabaseServiceRoleKey
+          SUPABASE_DB_URL: !Ref SupabaseDbUrl
+          USE_PG_DIRECT: !Ref UsePgDirect
           REKOGNITION_COLLECTION_ID: !Ref RekognitionCollectionId
           S3_BUCKET_NAME: !Ref S3BucketName
       Events:
@@ -302,6 +324,8 @@ Resources:
         Variables:
           SUPABASE_URL: !Ref SupabaseUrl
           SUPABASE_SERVICE_ROLE_KEY: !Ref SupabaseServiceRoleKey
+          SUPABASE_DB_URL: !Ref SupabaseDbUrl
+          USE_PG_DIRECT: !Ref UsePgDirect
           REKOGNITION_COLLECTION_ID: !Ref RekognitionCollectionId
           S3_BUCKET_NAME: !Ref S3BucketName
       Events:

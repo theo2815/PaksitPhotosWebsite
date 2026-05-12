@@ -291,6 +291,24 @@
   color: var(--color-warning, #d97706);
 }
 
+/* Retry banner */
+.retryBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  background-color: color-mix(in srgb, var(--color-primary) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 30%, transparent);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--color-primary);
+}
+
+.retryBanner svg {
+  animation: spin 1.5s linear infinite;
+  flex-shrink: 0;
+}
+
 /* Actions */
 .actions {
   display: flex;
